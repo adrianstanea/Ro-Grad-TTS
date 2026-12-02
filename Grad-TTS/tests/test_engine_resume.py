@@ -35,9 +35,21 @@ def _run(manifests, run_dir, *overrides, env_extra=None, check=True):
     env = os.environ | (env_extra or {})
     if not env_extra:
         env.pop("MLFLOW_TRACKING_URI", None)
-    cmd = [sys.executable, "train_engine.py", "experiment=round2_s2", "seed=3", f"data.manifest_dir={manifests}",
-           "engine.batch_size=2", f"engine.max_steps={STEPS}", "engine.save_every=4", "engine.log_every=1",
-           "engine.num_workers=2", f"engine.run_dir={run_dir}", "engine.deterministic=false", *overrides]
+    cmd = [
+        sys.executable,
+        "train_engine.py",
+        "experiment=round2_s2",
+        "seed=3",
+        f"data.manifest_dir={manifests}",
+        "engine.batch_size=2",
+        f"engine.max_steps={STEPS}",
+        "engine.save_every=4",
+        "engine.log_every=1",
+        "engine.num_workers=2",
+        f"engine.run_dir={run_dir}",
+        "engine.deterministic=false",
+        *overrides,
+    ]
     res = subprocess.run(cmd, cwd=HERE, env=env, capture_output=True, text=True, timeout=1800)
     if check:
         assert res.returncode == 0, res.stdout[-2000:] + res.stderr[-4000:]
@@ -133,25 +145,38 @@ def test_mlflow_one_run_across_resume(manifests, tmp_path):
 
 
 def test_adaptation_starts_from_base_weights_and_keeps_steps(manifests, controls, tmp_path):
-    base = controls[0] / "checkpoints" / json.loads((controls[0] / "checkpoints" / "manifest.json").read_text())[
-        "generations"][-1]["file"]
+    base = (
+        controls[0]
+        / "checkpoints"
+        / json.loads((controls[0] / "checkpoints" / "manifest.json").read_text())["generations"][-1]["file"]
+    )
     run_dir = tmp_path / "adapt"
-    _run(manifests, run_dir, "adapt=bas_10", f"adapt.init_from={base}", "adapt.keep_steps=[2,5]",
-         "engine.max_steps=5", "engine.batch_size=4")
+    _run(
+        manifests,
+        run_dir,
+        "adapt=bas_10",
+        f"adapt.init_from={base}",
+        "adapt.keep_steps=[2,5]",
+        "engine.max_steps=5",
+        "engine.batch_size=4",
+    )
     kept = sorted(p.name for p in (run_dir / "kept").iterdir())
     assert kept == ["step-000000002.pt", "step-000000005.pt"]
     final = _final(run_dir, step=5)
     assert final["identity"]["config_sha256"] != _final(controls[0])["identity"]["config_sha256"]
-    assert torch.equal(torch.load(run_dir / "kept" / kept[1], weights_only=True)["model"]["encoder.emb.weight"],
-                       final["model"]["encoder.emb.weight"])
+    assert torch.equal(
+        torch.load(run_dir / "kept" / kept[1], weights_only=True)["model"]["encoder.emb.weight"],
+        final["model"]["encoder.emb.weight"],
+    )
     # fresh optimizer: Adam's step count restarts at 0 (5 steps here), not 8 + 5
     assert int(final["optimizer"]["state"][0]["step"]) == 5
     # the base weights are what the adaptation starts from (and a random init is not)
     sys.path.insert(0, str(HERE))
     import train_engine
 
-    cfg = train_engine.load_config(["experiment=round2_s2", "adapt=bas_10", f"adapt.init_from={base}",
-                                    f"data.manifest_dir={manifests}"])
+    cfg = train_engine.load_config(
+        ["experiment=round2_s2", "adapt=bas_10", f"adapt.init_from={base}", f"data.manifest_dir={manifests}"]
+    )
     from gradtts_ro.adapter import GradTTSAdapter
     from gradtts_ro.text_processing import symbols
 

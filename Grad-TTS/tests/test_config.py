@@ -25,8 +25,21 @@ def test_round_arms_match_legacy_params(arm):
     assert (d.stress_mode, m.n_stress) == ARMS[arm]
     for k in ("add_blank", "n_feats", "n_fft", "sample_rate", "hop_length", "win_length", "f_min", "f_max"):
         assert getattr(d, k) == getattr(legacy, k), k
-    for k in ("n_enc_channels", "filter_channels", "filter_channels_dp", "n_enc_layers", "enc_kernel",
-              "enc_dropout", "n_heads", "window_size", "dec_dim", "beta_min", "beta_max", "pe_scale", "out_size"):
+    for k in (
+        "n_enc_channels",
+        "filter_channels",
+        "filter_channels_dp",
+        "n_enc_layers",
+        "enc_kernel",
+        "enc_dropout",
+        "n_heads",
+        "window_size",
+        "dec_dim",
+        "beta_min",
+        "beta_max",
+        "pe_scale",
+        "out_size",
+    ):
         assert getattr(m, k) == getattr(legacy, k), k
     assert cfg.optim.lr == legacy.learning_rate and cfg.engine.batch_size == legacy.batch_size == 16
     assert d.train_manifest == "/store/manifests/swara1-round1-f30751f/train.jsonl"
@@ -42,16 +55,19 @@ def test_compile_group_sets_engine_targets():
     assert cfg.engine.compile_targets == ("encoder", "decoder.estimator")
 
 
-@pytest.mark.parametrize("override, message", [
-    ("+engine.typo=1", "Extra inputs are not permitted"),
-    ("+model.n_layers=3", "Extra inputs are not permitted"),
-    ("model.n_stress=3", "arm round1 needs"),
-    ("data.stress_mode=marks", "arm round1 needs"),
-    ("engine.seed=9", "engine.seed"),
-    ("engine.mixed_precision=fp16", "fp32"),
-    ("model.out_size=170", "multiple of 4"),
-    ("engine.compile_targets=[decoder]", "compile targets"),
-])
+@pytest.mark.parametrize(
+    "override, message",
+    [
+        ("+engine.typo=1", "Extra inputs are not permitted"),
+        ("+model.n_layers=3", "Extra inputs are not permitted"),
+        ("model.n_stress=3", "arm round1 needs"),
+        ("data.stress_mode=marks", "arm round1 needs"),
+        ("engine.seed=9", "engine.seed"),
+        ("engine.mixed_precision=fp16", "fp32"),
+        ("model.out_size=170", "multiple of 4"),
+        ("engine.compile_targets=[decoder]", "compile targets"),
+    ],
+)
 def test_bad_configs_are_refused(override, message):
     with pytest.raises(ValidationError, match=message):
         train_engine.load_config([override])

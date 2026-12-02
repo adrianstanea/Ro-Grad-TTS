@@ -73,23 +73,55 @@ def load_config(overrides: list[str]) -> TrainConfig:
 
 def build_engine(cfg: TrainConfig) -> GradTTSEngine:
     d = cfg.data
-    dataset = TextMelDataset(d.train_manifest, None, d.add_blank, d.n_fft, d.n_feats, d.sample_rate, d.hop_length,
-                             d.win_length, d.f_min, d.f_max, stress_mode=d.stress_mode)
+    dataset = TextMelDataset(
+        d.train_manifest,
+        None,
+        d.add_blank,
+        d.n_fft,
+        d.n_feats,
+        d.sample_rate,
+        d.hop_length,
+        d.win_length,
+        d.f_min,
+        d.f_max,
+        stress_mode=d.stress_mode,
+    )
     init_from = cfg.adapt.init_from if cfg.adapt else None
     adapter = GradTTSAdapter(cfg.model, d.n_feats, len(symbols) + 1, cfg.optim.lr, init_from)
-    identity = run_identity(cfg.identity_config() | {"init_from_sha256": init_from and file_sha256(init_from)},
-                            str(HERE), d.train_manifest)
-    tags = {"model": cfg.model_name, "arm": cfg.arm, "seed": cfg.seed, "round": cfg.arm.split("_", 1)[0],
-            "umbrella_sha": os.environ.get("RO_TTS_UMBRELLA_SHA", "unknown"), "code_commit": identity["code_commit"],
-            "train_manifest_sha256": identity["train_manifest_sha256"], "image": identity["image"],
-            "torch": identity["torch"], "deterministic": cfg.engine.deterministic,
-            "compile": bool(cfg.engine.compile_targets), "adapt": cfg.adapt.name if cfg.adapt else "none"}
+    identity = run_identity(
+        cfg.identity_config() | {"init_from_sha256": file_sha256(init_from) if init_from else None},
+        str(HERE),
+        d.train_manifest,
+    )
+    tags = {
+        "model": cfg.model_name,
+        "arm": cfg.arm,
+        "seed": cfg.seed,
+        "round": cfg.arm.split("_", 1)[0],
+        "umbrella_sha": os.environ.get("RO_TTS_UMBRELLA_SHA", "unknown"),
+        "code_commit": identity["code_commit"],
+        "train_manifest_sha256": identity["train_manifest_sha256"],
+        "image": identity["image"],
+        "torch": identity["torch"],
+        "deterministic": cfg.engine.deterministic,
+        "compile": bool(cfg.engine.compile_targets),
+        "adapt": cfg.adapt.name if cfg.adapt else "none",
+    }
     resolved = cfg.model_dump(mode="json")
     run_dir = Path(cfg.engine.run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
     atomic_write_text(run_dir / "config.json", json.dumps(resolved, indent=1))
-    return GradTTSEngine(cfg.engine, adapter, dataset, TextMelBatchCollate(), identity, params=resolved, tags=tags,
-                         resolved=resolved, keep_steps=cfg.adapt.keep_steps if cfg.adapt else ())
+    return GradTTSEngine(
+        cfg.engine,
+        adapter,
+        dataset,
+        TextMelBatchCollate(),
+        identity,
+        params=resolved,
+        tags=tags,
+        resolved=resolved,
+        keep_steps=cfg.adapt.keep_steps if cfg.adapt else (),
+    )
 
 
 @hydra.main(version_base="1.3", config_path="configs", config_name="train")

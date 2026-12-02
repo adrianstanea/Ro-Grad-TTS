@@ -51,8 +51,22 @@ def manifests(tmp_path_factory):
 def capture(path, arm, manifests, tmp_path, *extra):
     run_dir = tmp_path / f"{path}-{len(list(tmp_path.iterdir()))}"
     out = run_dir.with_suffix(".pt")
-    cmd = [sys.executable, str(HERE / "tests" / "gate_capture.py"), path, "--arm", arm, "--manifests", str(manifests),
-           "--run-dir", str(run_dir), "--out", str(out), "--steps", str(STEPS), *extra]
+    cmd = [
+        sys.executable,
+        str(HERE / "tests" / "gate_capture.py"),
+        path,
+        "--arm",
+        arm,
+        "--manifests",
+        str(manifests),
+        "--run-dir",
+        str(run_dir),
+        "--out",
+        str(out),
+        "--steps",
+        str(STEPS),
+        *extra,
+    ]
     if GPU:
         cmd.append("--deterministic")
     env = os.environ.copy()
@@ -120,8 +134,9 @@ def test_negative_controls_are_detected(manifests, tmp_path):
     ref = capture("reference", "round2_s2", manifests, tmp_path)
     lr = capture("engine", "round2_s2", manifests, tmp_path, "engine.reseed_every_step=false", "optim.lr=1.1e-4")
     d = differences(ref, lr)
-    assert d and not any(x.startswith(("init", "batch", "loss step 1", "pre_clip record 1 ", "grad norm call 1"))
-                         for x in d), d  # step 1 is identical; the update and everything after differ
+    assert d and not any(
+        x.startswith(("init", "batch", "loss step 1", "pre_clip record 1 ", "grad norm call 1")) for x in d
+    ), d  # step 1 is identical; the update and everything after differ
     assert "param record 1 tensor 0" in d
     reseeded = capture("engine", "round2_s2", manifests, tmp_path, "engine.reseed_every_step=true")
     assert "loss step 1" in differences(ref, reseeded)

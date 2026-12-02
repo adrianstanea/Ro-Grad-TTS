@@ -32,6 +32,8 @@ engine:
   clip_groups: {encoder: 1.0, decoder: 1.0}
   reseed_every_step: true
   num_workers: 4
+  keep_checkpoints: 2
+  stop_after_step: 0  # test hook: behave as if SIGTERM arrived after this step
   experiment: ???
   run_name: ${run_name}
 

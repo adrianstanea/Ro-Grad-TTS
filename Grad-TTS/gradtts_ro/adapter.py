@@ -25,9 +25,25 @@ class GradTTSAdapter(TrainAdapter):
     def build_model(self) -> GradTTS:
         c = self.cfg
         # single speaker (n_spks=1, no speaker embedding), as in train_round1.py
-        model = GradTTS(self.n_vocab, 1, None, c.n_enc_channels, c.filter_channels, c.filter_channels_dp,
-                        c.n_heads, c.n_enc_layers, c.enc_kernel, c.enc_dropout, c.window_size, self.n_feats,
-                        c.dec_dim, c.beta_min, c.beta_max, c.pe_scale, n_stress=c.n_stress)
+        model = GradTTS(
+            self.n_vocab,
+            1,
+            None,
+            c.n_enc_channels,
+            c.filter_channels,
+            c.filter_channels_dp,
+            c.n_heads,
+            c.n_enc_layers,
+            c.enc_kernel,
+            c.enc_dropout,
+            c.window_size,
+            self.n_feats,
+            c.dec_dim,
+            c.beta_min,
+            c.beta_max,
+            c.pe_scale,
+            n_stress=c.n_stress,
+        )
         if self.init_from:  # adaptation: weights only; a resume then overwrites them from its checkpoint
             model.load_state_dict(load_weights(self.init_from))
         return model
@@ -35,7 +51,13 @@ class GradTTSAdapter(TrainAdapter):
     def configure_optimizer(self, model: torch.nn.Module) -> torch.optim.Optimizer:
         return torch.optim.Adam(model.parameters(), lr=self.lr)
 
-    def training_step(self, model, batch):
-        dur, prior, diff = model.compute_loss(batch["x"], batch["x_lengths"], batch["y"], batch["y_lengths"],
-                                              out_size=self.cfg.out_size, stress=batch.get("stress"))
+    def training_step(self, model: GradTTS, batch: dict) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        dur, prior, diff = model.compute_loss(
+            batch["x"],
+            batch["x_lengths"],
+            batch["y"],
+            batch["y_lengths"],
+            out_size=self.cfg.out_size,
+            stress=batch.get("stress"),
+        )
         return dur + prior + diff, {"dur": dur, "prior": prior, "diff": diff}

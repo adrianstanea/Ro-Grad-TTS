@@ -95,20 +95,42 @@ def main():
         install(args.seed if args.reseed else None)
         import train_round1
 
-        sys.argv = ["train_round1.py", "--seed", str(args.seed), "--batch-size", str(args.batch_size),
-                    "--max-steps", str(args.steps), "--log-every", "1", "--num-workers", "0",
-                    "--run-dir", args.run_dir] + (["--deterministic"] if args.deterministic else [])
+        sys.argv = [
+            "train_round1.py",
+            "--seed",
+            str(args.seed),
+            "--batch-size",
+            str(args.batch_size),
+            "--max-steps",
+            str(args.steps),
+            "--log-every",
+            "1",
+            "--num-workers",
+            "0",
+            "--run-dir",
+            args.run_dir,
+        ] + (["--deterministic"] if args.deterministic else [])
         assert train_round1.main() == 0
     else:
         os.environ.pop("GRADTTS_ARM", None)
         install()
         import train_engine
 
-        cfg = train_engine.load_config([
-            f"experiment={args.arm}", f"seed={args.seed}", f"data.manifest_dir={args.manifests}",
-            f"engine.batch_size={args.batch_size}", f"engine.max_steps={args.steps}", "engine.log_every=1",
-            "engine.num_workers=0", f"engine.run_dir={args.run_dir}", "engine.experiment=null",
-            f"engine.deterministic={str(args.deterministic).lower()}", *overrides])
+        cfg = train_engine.load_config(
+            [
+                f"experiment={args.arm}",
+                f"seed={args.seed}",
+                f"data.manifest_dir={args.manifests}",
+                f"engine.batch_size={args.batch_size}",
+                f"engine.max_steps={args.steps}",
+                "engine.log_every=1",
+                "engine.num_workers=0",
+                f"engine.run_dir={args.run_dir}",
+                "engine.experiment=null",
+                f"engine.deterministic={str(args.deterministic).lower()}",
+                *overrides,
+            ]
+        )
         assert train_engine.build_engine(cfg).fit() == "finished"
     REC["device"] = "cuda" if torch.cuda.is_available() else "cpu"
     torch.save(REC, args.out)
