@@ -53,3 +53,22 @@ learning_rate = 1e-4
 seed = 37
 save_every = 25
 out_size = fix_len_compatibility(2*22050//256)
+
+# --- Round 1-3 arms (dissertation repo: docs/ROUND1.md) -------------------------------------
+# Select with GRADTTS_ARM=round1 | round1_marks | round2_s2. Unset keeps the legacy setup above.
+import os as _os
+
+_ARMS = {
+    'round1': ('none', 0),          # baseline: stress marks removed, no stress input
+    'round1_marks': ('marks', 0),   # arXiv:2603.24116 setup: marks kept as tokens
+    'round2_s2': ('factorised', 3), # Round 2 S2: zero-initialised stress embedding
+}
+arm = _os.environ.get('GRADTTS_ARM')
+stress_mode, n_stress = _ARMS[arm] if arm else (None, 0)
+if arm:
+    _manifests = _os.environ.get('ROUND1_MANIFESTS', '/store/manifests/swara1-round1-76c18fa')
+    train_filelist_path = f'{_manifests}/train.jsonl'
+    valid_filelist_path = f'{_manifests}/val.jsonl'
+    log_dir = _os.environ.get('GRADTTS_LOG_DIR', f'/store/runs/gradtts/{arm}')
+    checkpoint_path = None
+    n_iterations = 1_125_000  # arXiv:2603.24116: 1.125M iterations, batch 16

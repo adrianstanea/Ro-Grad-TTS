@@ -281,7 +281,7 @@ class Encoder(BaseModule):
 class TextEncoder(BaseModule):
     def __init__(self, n_vocab, n_feats, n_channels, filter_channels,
                  filter_channels_dp, n_heads, n_layers, kernel_size,
-                 p_dropout, window_size=None, spk_emb_dim=64, n_spks=1):
+                 p_dropout, window_size=None, spk_emb_dim=64, n_spks=1, n_stress=0):
         super(TextEncoder, self).__init__()
         self.n_vocab = n_vocab
         self.n_feats = n_feats
@@ -299,6 +299,13 @@ class TextEncoder(BaseModule):
         self.emb = torch.nn.Embedding(n_vocab, n_channels)
         torch.nn.init.normal_(self.emb.weight, 0.0, n_channels**-0.5)
 
+        # Round 2 (S2): factorised lexical stress (0 none, 1 primary, 2 secondary) added to the
+        # phoneme embedding. Zero-initialised; n_stress = 0 (Round 1) creates no parameters.
+        self.stress_emb = None
+        if n_stress > 0:
+            self.stress_emb = torch.nn.Embedding(n_stress, n_channels)
+            torch.nn.init.zeros_(self.stress_emb.weight)
+
         self.prenet = ConvReluNorm(n_channels, n_channels, n_channels,
                                    kernel_size=5, n_layers=3, p_dropout=0.5)
 
@@ -309,8 +316,11 @@ class TextEncoder(BaseModule):
         self.proj_w = DurationPredictor(n_channels + (spk_emb_dim if n_spks > 1 else 0), filter_channels_dp,
                                         kernel_size, p_dropout)
 
-    def forward(self, x, x_lengths, spk=None):
-        x = self.emb(x) * math.sqrt(self.n_channels)
+    def forward(self, x, x_lengths, spk=None, stress=None):
+        x = self.emb(x)
+        if self.stress_emb is not None and stress is not None:
+            x = x + self.stress_emb(stress)
+        x = x * math.sqrt(self.n_channels)
         x = torch.transpose(x, 1, -1)
         x_mask = torch.unsqueeze(sequence_mask(x_lengths, x.size(2)), 1).to(x.dtype)
 

@@ -21,7 +21,7 @@ from .utils import sequence_mask, generate_path, duration_loss, fix_len_compatib
 class GradTTS(BaseModule):
     def __init__(self, n_vocab, n_spks, spk_emb_dim, n_enc_channels, filter_channels, filter_channels_dp,
                  n_heads, n_enc_layers, enc_kernel, enc_dropout, window_size,
-                 n_feats, dec_dim, beta_min, beta_max, pe_scale):
+                 n_feats, dec_dim, beta_min, beta_max, pe_scale, n_stress=0):
         super(GradTTS, self).__init__()
         self.n_vocab = n_vocab
         self.n_spks = n_spks
@@ -45,11 +45,11 @@ class GradTTS(BaseModule):
         self.encoder = TextEncoder(n_vocab, n_feats, n_enc_channels,
                                    filter_channels, filter_channels_dp, n_heads,
                                    n_enc_layers, enc_kernel, enc_dropout, window_size,
-                                   spk_emb_dim, n_spks)
+                                   spk_emb_dim, n_spks, n_stress)
         self.decoder = Diffusion(n_feats, dec_dim, n_spks, spk_emb_dim, beta_min, beta_max, pe_scale)
 
     @torch.no_grad()
-    def forward(self, x, x_lengths, n_timesteps, temperature=1.0, stoc=False, spk=None, length_scale=1.0):
+    def forward(self, x, x_lengths, n_timesteps, temperature=1.0, stoc=False, spk=None, length_scale=1.0, stress=None):
         """
         Generates mel-spectrogram from text. Returns:
             1. encoder outputs
@@ -67,13 +67,15 @@ class GradTTS(BaseModule):
                 Increase value to slow down generated speech and vice versa.
         """
         x, x_lengths = self.relocate_input([x, x_lengths])
+        if stress is not None:
+            stress = self.relocate_input([stress])[0]
 
         if self.n_spks > 1:
             # Get speaker embedding
             spk = self.spk_emb(spk)
 
         # Get encoder_outputs `mu_x` and log-scaled token durations `logw`
-        mu_x, logw, x_mask = self.encoder(x, x_lengths, spk)
+        mu_x, logw, x_mask = self.encoder(x, x_lengths, spk, stress)
 
         w = torch.exp(logw) * x_mask
         w_ceil = torch.ceil(w) * length_scale
@@ -99,7 +101,7 @@ class GradTTS(BaseModule):
 
         return encoder_outputs, decoder_outputs, attn[:, :, :y_max_length]
 
-    def compute_loss(self, x, x_lengths, y, y_lengths, spk=None, out_size=None):
+    def compute_loss(self, x, x_lengths, y, y_lengths, spk=None, out_size=None, stress=None):
         """
         Computes 3 losses:
             1. duration loss: loss between predicted token durations and those extracted by Monotinic Alignment Search (MAS).
@@ -115,13 +117,15 @@ class GradTTS(BaseModule):
                 Should be divisible by 2^{num of UNet downsamplings}. Needed to increase batch size.
         """
         x, x_lengths, y, y_lengths = self.relocate_input([x, x_lengths, y, y_lengths])
+        if stress is not None:
+            stress = self.relocate_input([stress])[0]
 
         if self.n_spks > 1:
             # Get speaker embedding
             spk = self.spk_emb(spk)
 
         # Get encoder_outputs `mu_x` and log-scaled token durations `logw`
-        mu_x, logw, x_mask = self.encoder(x, x_lengths, spk)
+        mu_x, logw, x_mask = self.encoder(x, x_lengths, spk, stress)
         y_max_length = y.shape[-1]
 
         y_mask = sequence_mask(y_lengths, y_max_length).unsqueeze(1).to(x_mask)

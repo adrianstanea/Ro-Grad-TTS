@@ -10,7 +10,9 @@ import random
 import numpy as np
 
 import torch
-import torchaudio as ta
+import json
+
+import soundfile as sf
 
 from utils import parse_filelist, intersperse
 from gradtts_ro.model.utils import fix_len_compatibility
@@ -20,11 +22,26 @@ from gradtts_ro.text_processing import text_to_phoneme, cleaned_text_to_sequence
 from gradtts_ro.vocoder.meldataset import mel_spectrogram
 
 
+def load_audio(filepath):
+    """Read a wav as float32 (channels, samples), like torchaudio.load; the NGC image has no torchaudio."""
+    audio, sr = sf.read(filepath, dtype='float32', always_2d=True)
+    return torch.from_numpy(audio.T.copy()), sr
+
+
 class TextMelDataset(torch.utils.data.Dataset):
     def __init__(self, filelist_path, phonemizer, add_blank=True,
                  n_fft=1024, n_mels=80, sample_rate=22050,
-                 hop_length=256, win_length=1024, f_min=0., f_max=8000):
-        self.filepaths_and_text = parse_filelist(filelist_path)
+                 hop_length=256, win_length=1024, f_min=0., f_max=8000, stress_mode=None):
+        # Round 1-3: `.jsonl` manifests (packages/ro_tts_data in the dissertation repo) carry frozen
+        # phonemes from the shared frontend; stress_mode is none | factorised | marks.
+        self.manifest = str(filelist_path).endswith('.jsonl')
+        if self.manifest:
+            with open(filelist_path, encoding='utf-8') as fh:
+                self.filepaths_and_text = [json.loads(line) for line in fh if line.strip()]
+            self.stress_mode = stress_mode or 'none'
+        else:
+            self.filepaths_and_text = parse_filelist(filelist_path)
+            self.stress_mode = None
         self.phonemizer = phonemizer
         self.add_blank = add_blank
         self.n_fft = n_fft
@@ -38,13 +55,19 @@ class TextMelDataset(torch.utils.data.Dataset):
         random.shuffle(self.filepaths_and_text)
 
     def get_pair(self, filepath_and_text):
+        if self.manifest:
+            from ro_tts_frontend import encode
+            row = filepath_and_text
+            enc = encode(row['phonemes'], row['text'], stress_mode=self.stress_mode,
+                         add_blank=self.add_blank, blank_id=len(symbols))
+            return torch.IntTensor(enc.tokens), self.get_mel(row['audio']), torch.LongTensor(enc.stress)
         filepath, text = filepath_and_text[0], filepath_and_text[1]
         phoneme = self.get_phonemes(text, add_blank=self.add_blank)
         mel = self.get_mel(filepath)
-        return (phoneme, mel)
+        return (phoneme, mel, None)
 
     def get_mel(self, filepath):
-        audio, sr = ta.load(filepath)
+        audio, sr = load_audio(filepath)
         assert sr == self.sample_rate
         mel = mel_spectrogram(audio, self.n_fft, self.n_mels, self.sample_rate, self.hop_length,
                               self.win_length, self.f_min, self.f_max, center=False).squeeze()
@@ -59,8 +82,10 @@ class TextMelDataset(torch.utils.data.Dataset):
         return phoneme
 
     def __getitem__(self, index):
-        phoneme, mel = self.get_pair(self.filepaths_and_text[index])
+        phoneme, mel, stress = self.get_pair(self.filepaths_and_text[index])
         item = {'y': mel, 'x': phoneme}
+        if stress is not None:
+            item['stress'] = stress
         return item
 
     def __len__(self):
@@ -84,6 +109,8 @@ class TextMelBatchCollate(object):
 
         y = torch.zeros((B, n_feats, y_max_length), dtype=torch.float32)
         x = torch.zeros((B, x_max_length), dtype=torch.long)
+        has_stress = 'stress' in batch[0]
+        stress = torch.zeros((B, x_max_length), dtype=torch.long) if has_stress else None
         y_lengths, x_lengths = [], []
 
         for i, item in enumerate(batch):
@@ -92,10 +119,15 @@ class TextMelBatchCollate(object):
             x_lengths.append(x_.shape[-1])
             y[i, :, :y_.shape[-1]] = y_
             x[i, :x_.shape[-1]] = x_
+            if has_stress:
+                stress[i, :item['stress'].shape[-1]] = item['stress']
 
         y_lengths = torch.LongTensor(y_lengths)
         x_lengths = torch.LongTensor(x_lengths)
-        return {'x': x, 'x_lengths': x_lengths, 'y': y, 'y_lengths': y_lengths}
+        out = {'x': x, 'x_lengths': x_lengths, 'y': y, 'y_lengths': y_lengths}
+        if has_stress:
+            out['stress'] = stress
+        return out
 
 
 class TextMelSpeakerDataset(torch.utils.data.Dataset):
@@ -124,7 +156,7 @@ class TextMelSpeakerDataset(torch.utils.data.Dataset):
         return (phoneme, mel, speaker)
 
     def get_mel(self, filepath):
-        audio, sr = ta.load(filepath)
+        audio, sr = load_audio(filepath)
         assert sr == self.sample_rate
         mel = mel_spectrogram(audio, self.n_fft, self.n_mels, self.sample_rate, self.hop_length,
                               self.win_length, self.f_min, self.f_max, center=False).squeeze()

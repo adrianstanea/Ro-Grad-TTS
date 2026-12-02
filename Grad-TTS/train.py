@@ -134,19 +134,19 @@ def main():
     print('Initializing data loaders...')
     train_dataset = TextMelDataset(train_filelist_path, global_backend, add_blank,
                                    n_fft, n_feats, sample_rate, hop_length,
-                                   win_length, f_min, f_max)
+                                   win_length, f_min, f_max, stress_mode=params.stress_mode)
     batch_collate = TextMelBatchCollate()
     loader = DataLoader(dataset=train_dataset, batch_size=batch_size,
                         collate_fn=batch_collate, drop_last=True,
                         num_workers=4, shuffle=False)
     test_dataset = TextMelDataset(valid_filelist_path, global_backend, add_blank,
                                   n_fft, n_feats, sample_rate, hop_length,
-                                  win_length, f_min, f_max)
+                                  win_length, f_min, f_max, stress_mode=params.stress_mode)
 
     print('Initializing model...')
     model = GradTTS(nsymbols, 1, None, n_enc_channels, filter_channels, filter_channels_dp,
                     n_heads, n_enc_layers, enc_kernel, enc_dropout, window_size,
-                    n_feats, dec_dim, beta_min, beta_max, pe_scale).cuda()
+                    n_feats, dec_dim, beta_min, beta_max, pe_scale, n_stress=params.n_stress).cuda()
     print('Number of encoder + duration predictor parameters: %.2fm' % (model.encoder.nparams/1e6))
     print('Number of decoder parameters: %.2fm' % (model.decoder.nparams/1e6))
     print('Total parameters: %.2fm' % (model.nparams/1e6))
@@ -181,9 +181,11 @@ def main():
                 model.zero_grad()
                 x, x_lengths = batch['x'].cuda(), batch['x_lengths'].cuda()
                 y, y_lengths = batch['y'].cuda(), batch['y_lengths'].cuda()
+                stress = batch['stress'].cuda() if 'stress' in batch else None
                 dur_loss, prior_loss, diff_loss = model.compute_loss(x, x_lengths,
                                                                      y, y_lengths,
-                                                                     out_size=out_size)
+                                                                     out_size=out_size,
+                                                                     stress=stress)
                 loss = sum([dur_loss, prior_loss, diff_loss])
                 loss.backward()
 
@@ -238,7 +240,8 @@ def main():
                 x = item['x'].to(torch.long).unsqueeze(0).cuda()
                 x_lengths = torch.LongTensor([x.shape[-1]]).cuda()
 
-                y_enc, y_dec, attn = model(x, x_lengths, n_timesteps=50)
+                stress = item['stress'].unsqueeze(0).cuda() if 'stress' in item else None
+                y_enc, y_dec, attn = model(x, x_lengths, n_timesteps=50, stress=stress)
                 audio = (vocoder.forward(y_dec).cpu().squeeze().clamp(-1, 1).numpy() * 32768).astype(np.int16)
                 write(f'{log_dir}/sample_{i}_epoch{epoch}.wav', 22050, audio)
                 break
