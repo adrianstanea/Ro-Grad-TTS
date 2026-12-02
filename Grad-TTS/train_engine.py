@@ -160,7 +160,9 @@ def load_config(overrides: list[str]) -> TrainConfig:
 def build_engine(cfg: TrainConfig) -> GradTTSEngine:
     d = cfg.data
     run_dir = Path(cfg.engine.run_dir)
-    init_from, base_sha, base_map = pin_base_weights(cfg.adapt.init_from, run_dir, cfg.arm) if cfg.adapt else (None, None, None)
+    init_from, base_sha, base_map = None, None, None
+    if cfg.adapt:
+        init_from, base_sha, base_map = pin_base_weights(cfg.adapt.init_from, run_dir, cfg.arm)
     speakers = speaker_map(cfg, base_map)
     dataset = build_dataset(cfg, speakers)
     # a resume loads its weights from the checkpoint, so the base is only loaded on a fresh run

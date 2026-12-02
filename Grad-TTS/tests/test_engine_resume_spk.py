@@ -59,7 +59,7 @@ def manifests(tmp_path_factory):
     _write(d / "val.jsonl", train)
     _write(d / "adapt_bas_10.jsonl", by_spk[speakers[0]][:4])  # one speaker outside the base map
     _write(d / "overfit.jsonl", train[:4])
-    _write(d / "val_unknown.jsonl", train + [by_spk[speakers[-1]][0]])  # speakers[-1] is not trained on
+    _write(d / "val_unknown.jsonl", [*train, by_spk[speakers[-1]][0]])  # speakers[-1] is not trained on
     relabelled = [(r | {"speaker": "zz" + r["speaker"]}) if r is train[0] else r for r in train]
     _write(d / "train_relabelled.jsonl", relabelled)
     return d
@@ -170,11 +170,13 @@ def test_mean_row_adaptation(manifests, controls, tmp_path):
     base = _final_path(controls[0])
     base_rows = _final(controls[0])["model"]["spk_emb.weight"]
     run_dir = tmp_path / "adapt"
-    args = ("adapt=bas_10", f"adapt.init_from={base}", "adapt.keep_steps=[2]", "engine.max_steps=3", "engine.batch_size=4")
+    args = ("adapt=bas_10", f"adapt.init_from={base}", "adapt.keep_steps=[2]", "engine.max_steps=3",
+            "engine.batch_size=4")  # fmt: skip
     _run(manifests, run_dir, *args)
     assert read_status(run_dir).state == "finished"
     kept = torch.load(run_dir / "kept" / "step-000000002.pt", weights_only=True)
-    assert kept["speaker_map"]["adapt_speaker"] is not None and kept["model"]["spk_emb.weight"].shape == (N_TRAIN_SPK + 1, 64)
+    assert kept["speaker_map"]["adapt_speaker"] is not None
+    assert kept["model"]["spk_emb.weight"].shape == (N_TRAIN_SPK + 1, 64)
     # step 0: what the adapter builds from the pinned base, before any optimizer step
     sys.path.insert(0, str(HERE))
     import train_engine

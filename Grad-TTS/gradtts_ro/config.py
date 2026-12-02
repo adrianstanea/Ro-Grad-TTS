@@ -33,7 +33,7 @@ class _Strict(BaseModel):
 class DataConfig(_Strict):
     manifest_dir: Name
     train_split: Name = Field(description="manifest file <manifest_dir>/<train_split>.jsonl")
-    val_split: Name = Field(description="speaker arms: every speaker of <manifest_dir>/<val_split>.jsonl must be in the map")
+    val_split: Name = Field(description="speaker arms: every speaker of <manifest_dir>/<val_split>.jsonl is in the map")
     stress_mode: Literal["none", "marks", "factorised"]
     add_blank: bool
     n_feats: PosInt

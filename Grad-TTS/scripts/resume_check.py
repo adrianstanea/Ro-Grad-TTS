@@ -18,9 +18,9 @@ import argparse
 import itertools
 import json
 import shutil
-from collections import Counter
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 import torch

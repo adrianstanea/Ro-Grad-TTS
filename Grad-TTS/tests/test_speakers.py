@@ -70,7 +70,7 @@ def test_stored_maps_must_be_sorted_and_unique():
 def test_sha_changes_with_the_map():
     shas = {
         smap().sha256,
-        smap(speakers=SPEAKERS[:15] + ("t15",)).sha256,
+        smap(speakers=(*SPEAKERS[:15], "t15")).sha256,
         smap(adapt="bas").sha256,
         smap(adapt="sgs").sha256,
     }
@@ -87,7 +87,8 @@ def test_round1_spk_config():
     assert spk.model.model_dump(exclude={"n_spks"}) == ref.model.model_dump(exclude={"n_spks"})
     assert ref.model.n_spks == 1
     se, re_ = spk.engine.model_dump(), ref.engine.model_dump()
-    assert se.pop("run_dir") == "/store/runs/gradtts/round1_spk/seed-2" and se.pop("run_uid") == "gradtts-round1_spk-seed2"
+    assert se.pop("run_dir") == "/store/runs/gradtts/round1_spk/seed-2"
+    assert se.pop("run_uid") == "gradtts-round1_spk-seed2"
     re_.pop("run_dir"), re_.pop("run_uid")
     assert se == re_ and spk.engine.max_steps == 500_000 and spk.engine.experiment == "round1-gradtts"
 
@@ -133,7 +134,7 @@ def test_resume_refuses_another_map():
     adapter = GradTTSAdapter(train_engine.load_config(["experiment=round1_spk"]), speakers=smap())
     adapter.load_state_dict(adapter.state_dict())  # same map: accepted
     other = GradTTSAdapter(
-        train_engine.load_config(["experiment=round1_spk"]), speakers=smap(speakers=SPEAKERS[:15] + ("t15",))
+        train_engine.load_config(["experiment=round1_spk"]), speakers=smap(speakers=(*SPEAKERS[:15], "t15"))
     )
     with pytest.raises(RuntimeError, match="speaker map changed"):
         adapter.load_state_dict(other.state_dict())
@@ -150,7 +151,8 @@ def test_init_from_refuses_the_wrong_arm(tmp_path):
     with pytest.raises(RuntimeError, match="no speaker map"):
         train_engine.pin_base_weights(str(plain), tmp_path / "b", "round1_spk")
     local, sha, base_map = train_engine.pin_base_weights(str(path), tmp_path / "c", "round1_spk")
-    assert base_map == smap() and torch.equal(torch.load(local, weights_only=True)["model"]["spk_emb.weight"], base["spk_emb.weight"])
+    assert base_map == smap()
+    assert torch.equal(torch.load(local, weights_only=True)["model"]["spk_emb.weight"], base["spk_emb.weight"])
     # a resume reads the map back from the pinned copy, even after the base is gone
     path.unlink()
     assert train_engine.pin_base_weights(str(path), tmp_path / "c", "round1_spk") == (local, sha, base_map)
