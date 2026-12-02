@@ -88,14 +88,16 @@ def test_resume_refuses_changed_identity(manifests, controls, tmp_path):
     run_dir = tmp_path / "run"
     _run(manifests, run_dir, "--stop-after-step", "2")
     env = os.environ | {"GRADTTS_ARM": "round2_s2", "ROUND1_MANIFESTS": str(manifests)}
+    env.pop("MLFLOW_TRACKING_URI", None)  # launchers set it; this test is about identity, not tracking
     res = subprocess.run([sys.executable, "train_round1.py", "--seed", "3", "--batch-size", "4", "--max-steps", "8",
                           "--num-workers", "0", "--run-dir", str(run_dir)],
                          cwd=HERE, env=env, capture_output=True, text=True, timeout=600)
     assert res.returncode != 0 and "run identity changed" in res.stderr
 
 
-def test_mlflow_one_run_across_resume(manifests, tmp_path):
+def test_mlflow_one_run_across_resume(manifests, tmp_path, monkeypatch):
     mlflow = pytest.importorskip("mlflow")
+    monkeypatch.setenv("MLFLOW_ALLOW_FILE_STORE", "true")  # file store for tests only
     uri = f"file://{tmp_path / 'mlruns'}"
     run_dir = tmp_path / "run"
     _run(manifests, run_dir, "--stop-after-step", "3", extra_env={"MLFLOW_TRACKING_URI": uri, "MLFLOW_ALLOW_FILE_STORE": "true"})
