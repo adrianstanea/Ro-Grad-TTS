@@ -8,11 +8,17 @@ uninterrupted A/A controls, then one run per ``--stop`` step that stops there an
 batch 16 and 160 rows an epoch is 10 batches, so 15 is mid-epoch and 20 an epoch boundary.
 Every logged quantity (losses, grad norms, lr) and the final weights and optimizer state must be
 bit-identical to control A, and the controls to each other. Prints one JSON verdict line.
+
+``--per-speaker N`` (speaker arms) takes the first N rows of every training speaker instead of the
+first ``--rows`` rows, so the map has all 16 speakers (N = 10: 160 rows, the same epoch length); the
+Round 1 ``val.jsonl`` is copied next to it for the validation-speaker check.
 """
 
 import argparse
 import itertools
 import json
+import shutil
+from collections import Counter
 import subprocess
 import sys
 from pathlib import Path
@@ -84,16 +90,27 @@ def main():
     ap.add_argument("--rows", type=int, default=160)
     ap.add_argument("--steps", type=int, default=30)
     ap.add_argument("--stop", type=int, action="append", default=[])
+    ap.add_argument("--per-speaker", type=int, default=0)
     args, overrides = ap.parse_known_args()
     if args.out.exists() and any(args.out.iterdir()):
         sys.exit(f"{args.out} is not empty; old runs would be resumed instead of rerun")
     manifests = args.out / "manifests"
     manifests.mkdir(parents=True)
     with open(SRC, encoding="utf-8") as fh:
-        lines = list(itertools.islice(fh, args.rows))
+        if args.per_speaker:
+            seen, lines = Counter(), []
+            for line in fh:
+                spk = json.loads(line)["speaker"]
+                if seen[spk] < args.per_speaker:
+                    seen[spk] += 1
+                    lines.append(line)
+            args.rows = len(lines)
+        else:
+            lines = list(itertools.islice(fh, args.rows))
     if len(lines) != args.rows:
         sys.exit(f"{SRC} has only {len(lines)} rows")
     (manifests / "train.jsonl").write_text("".join(lines), encoding="utf-8")
+    shutil.copyfile(Path(SRC).with_name("val.jsonl"), manifests / "val.jsonl")
     a, b = args.out / "control_a", args.out / "control_b"
     for d in (a, b):
         run(d, manifests, args.steps, overrides)

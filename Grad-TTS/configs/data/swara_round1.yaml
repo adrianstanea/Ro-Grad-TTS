@@ -1,6 +1,7 @@
 # Frozen Round 1 manifests (JSONL, packages/ro_tts_data); phonemes encoded by ro_tts_frontend.
 manifest_dir: /store/manifests/swara1-round1-f30751f
 train_split: train
+val_split: val  # speaker arms check that every validation speaker is in the map
 stress_mode: none
 add_blank: true
 n_feats: 80

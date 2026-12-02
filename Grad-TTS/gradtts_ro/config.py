@@ -16,7 +16,13 @@ NonNegInt = Annotated[int, Field(ge=0)]
 Name = Annotated[str, Field(min_length=1)]
 
 # arm -> (stress_mode, n_stress); docs/ROUND1.md section 6 (same table as the legacy params.py)
-ARMS = {"round1": ("none", 0), "round1_marks": ("marks", 0), "round2_s2": ("factorised", 3)}
+ARMS = {
+    "round1": ("none", 0),
+    "round1_marks": ("marks", 0),
+    "round2_s2": ("factorised", 3),
+    "round1_spk": ("none", 0),  # R1-spk (ADR 0019 D2): round1 plus speaker ids, research/collab/orch-a/10
+}
+SPEAKER_ARMS = frozenset({"round1_spk"})  # the arms that condition on speaker ids (n_spks > 1)
 COMPILE_TARGETS = ("encoder", "decoder.estimator")
 
 
@@ -27,6 +33,7 @@ class _Strict(BaseModel):
 class DataConfig(_Strict):
     manifest_dir: Name
     train_split: Name = Field(description="manifest file <manifest_dir>/<train_split>.jsonl")
+    val_split: Name = Field(description="speaker arms: every speaker of <manifest_dir>/<val_split>.jsonl must be in the map")
     stress_mode: Literal["none", "marks", "factorised"]
     add_blank: bool
     n_feats: PosInt
@@ -40,6 +47,10 @@ class DataConfig(_Strict):
     @property
     def train_manifest(self) -> str:
         return f"{self.manifest_dir}/{self.train_split}.jsonl"
+
+    @property
+    def val_manifest(self) -> str:
+        return f"{self.manifest_dir}/{self.val_split}.jsonl"
 
 
 class ModelConfig(_Strict):
@@ -56,6 +67,8 @@ class ModelConfig(_Strict):
     beta_max: Annotated[float, Field(gt=0)]
     pe_scale: PosInt
     n_stress: NonNegInt
+    n_spks: PosInt = Field(description="1: no speaker input; > 1: speaker ids of the base training speakers")
+    spk_emb_dim: PosInt = Field(description="speaker embedding width (upstream Grad-TTS: 64)")
     out_size: Annotated[int, Field(ge=4, multiple_of=4, description="decoder crop in frames (2 U-Net downsamplings)")]
 
 
@@ -71,7 +84,7 @@ class AdaptConfig(_Strict):
 
 class TrainConfig(_Strict):
     model_name: Literal["gradtts"]
-    arm: Literal["round1", "round1_marks", "round2_s2"]
+    arm: Literal["round1", "round1_marks", "round2_s2", "round1_spk"]
     seed: NonNegInt
     run_root: Name
     run_name: Name
@@ -88,6 +101,8 @@ class TrainConfig(_Strict):
                 f"arm {self.arm} needs (stress_mode, n_stress) = {ARMS[self.arm]}, "
                 f"got ({self.data.stress_mode}, {self.model.n_stress})"
             )
+        if (self.model.n_spks > 1) != (self.arm in SPEAKER_ARMS):
+            raise ValueError(f"arm {self.arm} needs model.n_spks {'> 1' if self.arm in SPEAKER_ARMS else '= 1'}")
         if self.engine.seed != self.seed:
             raise ValueError(f"engine.seed {self.engine.seed} != seed {self.seed}")
         if self.engine.mixed_precision != "no":

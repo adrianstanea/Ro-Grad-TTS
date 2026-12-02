@@ -31,17 +31,26 @@ def load_audio(filepath):
 class TextMelDataset(torch.utils.data.Dataset):
     def __init__(self, filelist_path, phonemizer, add_blank=True,
                  n_fft=1024, n_mels=80, sample_rate=22050,
-                 hop_length=256, win_length=1024, f_min=0., f_max=8000, stress_mode=None):
+                 hop_length=256, win_length=1024, f_min=0., f_max=8000, stress_mode=None,
+                 speaker_ids=None):
         # Round 1-3: `.jsonl` manifests (packages/ro_tts_data in the dissertation repo) carry frozen
         # phonemes from the shared frontend; stress_mode is none | factorised | marks.
+        # speaker_ids (R1-spk): speaker -> id (gradtts_ro.speakers.SpeakerMap.index); items then carry 'spk'.
         self.manifest = str(filelist_path).endswith('.jsonl')
         if self.manifest:
             with open(filelist_path, encoding='utf-8') as fh:
                 self.filepaths_and_text = [json.loads(line) for line in fh if line.strip()]
             self.stress_mode = stress_mode or 'none'
         else:
+            if speaker_ids is not None:
+                raise ValueError('speaker ids need a .jsonl manifest')
             self.filepaths_and_text = parse_filelist(filelist_path)
             self.stress_mode = None
+        self.speaker_ids = speaker_ids
+        if speaker_ids is not None:
+            unknown = {row['speaker'] for row in self.filepaths_and_text} - speaker_ids.keys()
+            if unknown:
+                raise ValueError(f'{len(unknown)} speaker(s) of {filelist_path} are not in the speaker map')
         self.phonemizer = phonemizer
         self.add_blank = add_blank
         self.n_fft = n_fft
@@ -66,6 +75,9 @@ class TextMelDataset(torch.utils.data.Dataset):
         mel = self.get_mel(filepath)
         return (phoneme, mel, None)
 
+    def get_speaker(self, row):
+        return torch.LongTensor([self.speaker_ids[row['speaker']]])
+
     def get_mel(self, filepath):
         audio, sr = load_audio(filepath)
         assert sr == self.sample_rate
@@ -86,6 +98,8 @@ class TextMelDataset(torch.utils.data.Dataset):
         item = {'y': mel, 'x': phoneme}
         if stress is not None:
             item['stress'] = stress
+        if self.speaker_ids is not None:
+            item['spk'] = self.get_speaker(self.filepaths_and_text[index])
         return item
 
     def __len__(self):
@@ -112,6 +126,7 @@ class TextMelBatchCollate(object):
         has_stress = 'stress' in batch[0]
         stress = torch.zeros((B, x_max_length), dtype=torch.long) if has_stress else None
         y_lengths, x_lengths = [], []
+        has_spk = 'spk' in batch[0]
 
         for i, item in enumerate(batch):
             y_, x_ = item['y'], item['x']
@@ -127,6 +142,8 @@ class TextMelBatchCollate(object):
         out = {'x': x, 'x_lengths': x_lengths, 'y': y, 'y_lengths': y_lengths}
         if has_stress:
             out['stress'] = stress
+        if has_spk:
+            out['spk'] = torch.cat([item['spk'] for item in batch])
         return out
 
 

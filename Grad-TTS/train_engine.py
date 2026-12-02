@@ -1,6 +1,6 @@
 """Grad-TTS training on the shared accelerate engine (ro_tts_train.Engine; ADR 0017, ADR 0013).
 
-    python train_engine.py experiment=round1 seed=1                  # round1 | round1_marks | round2_s2
+    python train_engine.py experiment=round1 seed=1                  # round1 | round1_marks | round2_s2 | round1_spk
     python train_engine.py experiment=round1 seed=1 compile=inductor # torch.compile encoder + estimator
     python train_engine.py experiment=round1 adapt=bas_10 adapt.init_from=/store/runs/.../step-*.pt
 
@@ -30,7 +30,8 @@ sys.path.insert(0, str(HERE))
 
 from data import TextMelBatchCollate, TextMelDataset  # noqa: E402
 from gradtts_ro.adapter import GradTTSAdapter  # noqa: E402
-from gradtts_ro.config import TrainConfig  # noqa: E402
+from gradtts_ro.config import SPEAKER_ARMS, TrainConfig  # noqa: E402
+from gradtts_ro.speakers import SpeakerMap, manifest_speakers  # noqa: E402
 
 CONFIG_DIR = HERE / "configs"
 
@@ -59,6 +60,7 @@ class GradTTSEngine(Engine):
         # Export before the step's checkpoint is published: a crash in between replays this step.
         if self.step in self.keep_steps:
             weights = {"model": self.unwrapped.state_dict(), "step": self.step, "arm": self.params["arm"]}
+            weights |= self.adapter.state_dict()  # R1-spk: the speaker map, with the adaptation speaker
             self.kept.mkdir(exist_ok=True)
             _publish_bytes(self.kept, f"step-{self.step:09d}.pt", _to_bytes(weights | {"identity": self.identity}))
         super()._after_step(epoch, consumed, out, store, stop)
@@ -70,26 +72,79 @@ def _to_bytes(obj) -> bytes:
     return buf.getvalue()
 
 
-def pin_base_weights(init_from: str, run_dir: Path, arm: str) -> tuple[str, str]:
+def base_speaker_map(state: dict) -> SpeakerMap | None:
+    """The speaker map recorded in a base: an engine checkpoint (adapter state) or a kept export."""
+    found = state.get("speaker_map") or state.get("adapter", {}).get("speaker_map")
+    return SpeakerMap.model_validate(found) if found else None
+
+
+def pin_base_weights(init_from: str, run_dir: Path, arm: str) -> tuple[str, str, SpeakerMap | None]:
     """Copy the base weights into run_dir/init_from.pt on the first start, so an adaptation can
-    resume after the base checkpoint rotated away. Returns (local copy, source sha256); refuses a
-    different base, or a base trained for another arm (when the file records it). The source and
-    its sha256 are kept in run_dir/init_from.json, so a resume doesn't reload the weights."""
+    resume after the base checkpoint rotated away. Returns (local copy, source sha256, the base's
+    speaker map); refuses a different base, or a base trained for another arm (when the file records
+    it, and always by the speaker map: a speaker arm needs one, the other arms refuse one). The source,
+    its sha256 and the map are kept in run_dir/init_from.json, so a resume doesn't reload the weights."""
     local, meta_path = run_dir / "init_from.pt", run_dir / "init_from.json"
     if meta_path.exists():
         meta = json.loads(meta_path.read_text())
         if Path(init_from).exists() and file_sha256(init_from) != meta["source_sha256"]:
             raise RuntimeError(f"{init_from} differs from the base this run started from ({meta['source']})")
-        return str(local), meta["source_sha256"]
+        base_map = meta.get("speaker_map")
+        return str(local), meta["source_sha256"], SpeakerMap.model_validate(base_map) if base_map else None
     data = Path(init_from).read_bytes()
     state = torch.load(io.BytesIO(data), map_location="cpu", weights_only=True)
     if state.get("arm", arm) != arm:
         raise RuntimeError(f"{init_from} was trained for arm {state['arm']}, not {arm}")
+    base_map = base_speaker_map(state)
+    if (base_map is not None) != (arm in SPEAKER_ARMS):
+        what = "has a speaker map (a speaker-id base)" if base_map else "has no speaker map"
+        raise RuntimeError(f"{init_from} {what}: not a base for arm {arm}")
+    if base_map is not None and base_map.adapt_speaker is not None:
+        raise RuntimeError(f"{init_from} is an adaptation of {base_map.adapt_speaker!r}, not a base")
     meta = {"source": str(init_from), "source_sha256": hashlib.sha256(data).hexdigest()}
+    if base_map is not None:
+        meta["speaker_map"] = base_map.model_dump(mode="json")
     run_dir.mkdir(parents=True, exist_ok=True)
     _publish_bytes(run_dir, local.name, _to_bytes({"model": state.get("model", state)}))
     atomic_write_text(meta_path, json.dumps(meta))  # last: marks the pinned copy complete
-    return str(local), meta["source_sha256"]
+    return str(local), meta["source_sha256"], base_map
+
+
+def speaker_map(cfg: TrainConfig, base_map: SpeakerMap | None = None) -> SpeakerMap | None:
+    """R1-spk: the frozen speaker map, checked against n_spks and the validation speakers. A base run
+    builds it from its training manifest; an adaptation keeps its base's map and appends its one
+    speaker (the mean row). None for the arms without speaker ids."""
+    if cfg.model.n_spks == 1:
+        return None
+    d = cfg.data
+    if cfg.adapt is None:
+        train, adapt = manifest_speakers(d.train_manifest), None
+    else:
+        train, adapt_speakers = base_map.speakers, set(manifest_speakers(d.train_manifest))
+        if len(adapt_speakers) != 1:
+            raise ValueError(f"an adaptation set must hold one speaker, {d.train_manifest} has {len(adapt_speakers)}")
+        (adapt,) = adapt_speakers
+    return SpeakerMap.build(
+        train, n_spks=cfg.model.n_spks, val_speakers=manifest_speakers(d.val_manifest), adapt_speaker=adapt
+    )
+
+
+def build_dataset(cfg: TrainConfig, speakers: SpeakerMap | None) -> TextMelDataset:
+    d = cfg.data
+    return TextMelDataset(
+        d.train_manifest,
+        None,
+        d.add_blank,
+        d.n_fft,
+        d.n_feats,
+        d.sample_rate,
+        d.hop_length,
+        d.win_length,
+        d.f_min,
+        d.f_max,
+        stress_mode=d.stress_mode,
+        speaker_ids=speakers.index if speakers else None,
+    )
 
 
 def validate(cfg: DictConfig) -> TrainConfig:
@@ -104,29 +159,17 @@ def load_config(overrides: list[str]) -> TrainConfig:
 
 def build_engine(cfg: TrainConfig) -> GradTTSEngine:
     d = cfg.data
-    dataset = TextMelDataset(
-        d.train_manifest,
-        None,
-        d.add_blank,
-        d.n_fft,
-        d.n_feats,
-        d.sample_rate,
-        d.hop_length,
-        d.win_length,
-        d.f_min,
-        d.f_max,
-        stress_mode=d.stress_mode,
-    )
     run_dir = Path(cfg.engine.run_dir)
-    init_from, base_sha = pin_base_weights(cfg.adapt.init_from, run_dir, cfg.arm) if cfg.adapt else (None, None)
+    init_from, base_sha, base_map = pin_base_weights(cfg.adapt.init_from, run_dir, cfg.arm) if cfg.adapt else (None, None, None)
+    speakers = speaker_map(cfg, base_map)
+    dataset = build_dataset(cfg, speakers)
     # a resume loads its weights from the checkpoint, so the base is only loaded on a fresh run
     fresh = not (run_dir / "checkpoints" / "manifest.json").exists()
-    adapter = GradTTSAdapter(cfg, init_from if fresh else None)
-    identity = run_identity(
-        cfg.identity_config() | {"init_from_sha256": base_sha},
-        str(HERE),
-        d.train_manifest,
-    )
+    adapter = GradTTSAdapter(cfg, init_from if fresh else None, speakers)
+    identity_config = cfg.identity_config() | {"init_from_sha256": base_sha}
+    if speakers is not None:  # a different map is a different run (resume refused)
+        identity_config |= speakers.state()
+    identity = run_identity(identity_config, str(HERE), d.train_manifest)
     tags = {
         "model": cfg.model_name,
         "arm": cfg.arm,
@@ -141,7 +184,7 @@ def build_engine(cfg: TrainConfig) -> GradTTSEngine:
         "compile": bool(cfg.engine.compile_targets),
         "adapt": cfg.adapt.name if cfg.adapt else "none",
     }
-    resolved = cfg.model_dump(mode="json")
+    resolved = cfg.model_dump(mode="json") | (speakers.state() if speakers else {})
     return GradTTSEngine(
         cfg.engine,
         adapter,

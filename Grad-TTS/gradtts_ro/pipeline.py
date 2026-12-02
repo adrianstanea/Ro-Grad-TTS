@@ -176,12 +176,25 @@ class GradTTSRomanian:
 
     @classmethod
     def _build(cls, config, model_path, vocoder_path, vocoder_config_path, device):
-        """Internal builder: constructs models from config and paths."""
+        """Internal builder: constructs models from config and paths.
+
+        The checkpoint is a bare state dict (the published models) or an engine checkpoint / kept export
+        (``{"model": ...}``). The number of speaker rows is read from the weights, so R1-spk bases
+        (16 rows) and their mean-row adaptations (17) load; an adaptation export records its speaker
+        map, and synthesis then defaults to the adapted speaker's id (the appended row).
+        """
+        state = torch.load(model_path, map_location=device, weights_only=True)
+        weights = state.get("model", state)
+        n_spks = weights["spk_emb.weight"].shape[0] if "spk_emb.weight" in weights else 1
+        default_speaker = None
+        if state.get("speaker_map", {}).get("adapt_speaker") is not None:
+            default_speaker = len(state["speaker_map"]["speakers"])
+        config = dict(config, n_spks=n_spks, default_speaker=default_speaker)
         # Build Grad-TTS generator
         n_vocab = len(symbols) + 1 if config.get("add_blank", True) else len(symbols)
         generator = GradTTS(
             n_vocab,
-            config["n_spks"],
+            n_spks,
             config.get("spk_emb_dim"),
             config["n_enc_channels"],
             config["filter_channels"],
@@ -197,9 +210,7 @@ class GradTTSRomanian:
             config["beta_max"],
             config["pe_scale"],
         )
-        generator.load_state_dict(
-            torch.load(model_path, map_location=device)
-        )
+        generator.load_state_dict(weights)
         generator = generator.to(device).eval()
 
         # Build HiFi-GAN vocoder
@@ -233,7 +244,8 @@ class GradTTSRomanian:
             n_timesteps: Number of diffusion reverse steps.
             temperature: Controls variance of terminal distribution.
             length_scale: Controls speech pace (>1 = slower).
-            speaker_id: Speaker ID for multi-speaker models (leave None, not used in the Romanian adaptation).
+            speaker_id: Speaker id for speaker-id models (R1-spk); None means the adapted speaker of an
+                adaptation export. Must be None for models without speaker ids.
 
         Returns:
             A numpy int16 array (single text) or list of arrays (batch).
@@ -256,6 +268,10 @@ class GradTTSRomanian:
         x = torch.LongTensor(seq).to(self.device).unsqueeze(0)
         x_lengths = torch.LongTensor([x.shape[-1]]).to(self.device)
 
+        if speaker_id is None:
+            speaker_id = self.config.get("default_speaker")
+        if (speaker_id is None) != (self.config["n_spks"] == 1):
+            raise ValueError(f"this model has {self.config['n_spks']} speaker rows; got speaker_id={speaker_id}")
         spk = None
         if speaker_id is not None:
             spk = torch.LongTensor([speaker_id]).to(self.device)

@@ -13,3 +13,5 @@ beta_max: 20.0
 pe_scale: 1000
 n_stress: 0
 out_size: 172  # fix_len_compatibility(2 * 22050 // 256): 2 s decoder crop
+n_spks: 1  # no speaker input; the round1_spk arm sets the number of training speakers
+spk_emb_dim: 64  # upstream Grad-TTS params.py; used only when n_spks > 1
