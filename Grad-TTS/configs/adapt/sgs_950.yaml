@@ -1,15 +1,9 @@
 # @package _global_
-# Speaker adaptation (arXiv:2603.24116 section 3.4): SGS, 950 utterances, batch 16;
-# weights from adapt.init_from (fresh optimizer); weights kept at 120/400/1000 (paper) and 4000 steps.
+# SGS, 950 utterances, batch 16 (arXiv:2603.24116 section 3.4)
+defaults:
+  - _base
+  - _self_
 adapt:
   name: sgs_950
-  init_from: ???
-  keep_steps: [120, 400, 1000, 4000]
-data:
-  train_split: adapt_sgs_950
-run_name: gradtts-${arm}-adapt_sgs_950-seed${seed}
 engine:
-  run_dir: ${run_root}/adapt/${arm}/sgs_950/seed-${seed}
   batch_size: 16
-  max_steps: 4000
-  save_every: 1000

@@ -1,0 +1,13 @@
+# @package _global_
+# Shared by the adaptation sets (arXiv:2603.24116 section 3.4): weights from adapt.init_from
+# (fresh optimizer); weights kept at 120/400/1000 (paper) and 4000 steps. Select a set, not this file.
+adapt:
+  init_from: ???
+  keep_steps: [120, 400, 1000, 4000]
+data:
+  train_split: adapt_${adapt.name}
+run_name: gradtts-${arm}-adapt_${adapt.name}-seed${seed}
+engine:
+  run_dir: ${run_root}/adapt/${arm}/${adapt.name}/seed-${seed}
+  max_steps: 4000
+  save_every: 1000

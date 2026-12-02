@@ -11,6 +11,7 @@ This replaces params.py/GRADTTS_ARM and train_round1.py for the Round arms; trai
 only as the reference of the porting gate (tests/test_porting_gate.py).
 """
 
+import hashlib
 import io
 import json
 import os
@@ -28,9 +29,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from data import TextMelBatchCollate, TextMelDataset  # noqa: E402
-from gradtts_ro.adapter import GradTTSAdapter, load_weights  # noqa: E402
+from gradtts_ro.adapter import GradTTSAdapter  # noqa: E402
 from gradtts_ro.config import TrainConfig  # noqa: E402
-from gradtts_ro.text_processing import symbols  # noqa: E402
 
 CONFIG_DIR = HERE / "configs"
 
@@ -41,24 +41,24 @@ class GradTTSEngine(Engine):
     the checkpoint lock is held and the identity check passed on a fresh run; and weights exported
     at fixed steps (adaptation checkpoints at 120/400/1000/4000) outside the checkpoint rotation."""
 
-    def __init__(self, *args, resolved: dict, keep_steps: tuple[int, ...] = (), **kwargs):
-        self.resolved, self.keep_steps = resolved, frozenset(keep_steps)
-        super().__init__(*args, **kwargs)
+    def __init__(self, *args, keep_steps: tuple[int, ...] = (), **kwargs):
+        self.keep_steps = frozenset(keep_steps)
+        super().__init__(*args, **kwargs)  # params: the resolved config
         self.kept = self.run_dir / "kept"
-        for stale in self.kept.glob(".*.tmp-*"):
-            stale.unlink()  # left by a crash during an export
 
     def _open_tracker(self, state):
         tracker = super()._open_tracker(state)  # identity checked here; the store lock is already held
+        for stale in self.kept.glob(".*.tmp-*"):
+            stale.unlink()  # left by a crash during an export
         if state is None:
-            atomic_write_text(self.run_dir / "config.json", json.dumps(self.resolved, indent=1))
-            tracker.log_dict(self.resolved, "config/resolved.json")
+            atomic_write_text(self.run_dir / "config.json", json.dumps(self.params, indent=1))
+            tracker.log_dict(self.params, "config/resolved.json")
         return tracker
 
     def _after_step(self, epoch, consumed, out, store, stop):
         # Export before the step's checkpoint is published: a crash in between replays this step.
         if self.step in self.keep_steps:
-            weights = {"model": self.unwrapped.state_dict(), "step": self.step, "arm": self.resolved["arm"]}
+            weights = {"model": self.unwrapped.state_dict(), "step": self.step, "arm": self.params["arm"]}
             self.kept.mkdir(exist_ok=True)
             _publish_bytes(self.kept, f"step-{self.step:09d}.pt", _to_bytes(weights | {"identity": self.identity}))
         super()._after_step(epoch, consumed, out, store, stop)
@@ -73,21 +73,23 @@ def _to_bytes(obj) -> bytes:
 def pin_base_weights(init_from: str, run_dir: Path, arm: str) -> tuple[str, str]:
     """Copy the base weights into run_dir/init_from.pt on the first start, so an adaptation can
     resume after the base checkpoint rotated away. Returns (local copy, source sha256); refuses a
-    different base, or a base trained for another arm (when the file records it)."""
-    local = run_dir / "init_from.pt"
-    if local.exists():
-        pinned = torch.load(local, map_location="cpu", weights_only=True)
-        if Path(init_from).exists() and file_sha256(init_from) != pinned["source_sha256"]:
-            raise RuntimeError(f"{init_from} differs from the base this run started from ({pinned['source']})")
-        return str(local), pinned["source_sha256"]
-    state = torch.load(init_from, map_location="cpu", weights_only=True)
+    different base, or a base trained for another arm (when the file records it). The source and
+    its sha256 are kept in run_dir/init_from.json, so a resume doesn't reload the weights."""
+    local, meta_path = run_dir / "init_from.pt", run_dir / "init_from.json"
+    if meta_path.exists():
+        meta = json.loads(meta_path.read_text())
+        if Path(init_from).exists() and file_sha256(init_from) != meta["source_sha256"]:
+            raise RuntimeError(f"{init_from} differs from the base this run started from ({meta['source']})")
+        return str(local), meta["source_sha256"]
+    data = Path(init_from).read_bytes()
+    state = torch.load(io.BytesIO(data), map_location="cpu", weights_only=True)
     if state.get("arm", arm) != arm:
         raise RuntimeError(f"{init_from} was trained for arm {state['arm']}, not {arm}")
-    sha = file_sha256(init_from)
-    pinned = {"model": load_weights(init_from), "source": str(init_from), "source_sha256": sha}
+    meta = {"source": str(init_from), "source_sha256": hashlib.sha256(data).hexdigest()}
     run_dir.mkdir(parents=True, exist_ok=True)
-    _publish_bytes(run_dir, local.name, _to_bytes(pinned))
-    return str(local), sha
+    _publish_bytes(run_dir, local.name, _to_bytes({"model": state.get("model", state)}))
+    atomic_write_text(meta_path, json.dumps(meta))  # last: marks the pinned copy complete
+    return str(local), meta["source_sha256"]
 
 
 def validate(cfg: DictConfig) -> TrainConfig:
@@ -117,7 +119,9 @@ def build_engine(cfg: TrainConfig) -> GradTTSEngine:
     )
     run_dir = Path(cfg.engine.run_dir)
     init_from, base_sha = pin_base_weights(cfg.adapt.init_from, run_dir, cfg.arm) if cfg.adapt else (None, None)
-    adapter = GradTTSAdapter(cfg.model, d.n_feats, len(symbols) + 1, cfg.optim.lr, init_from)
+    # a resume loads its weights from the checkpoint, so the base is only loaded on a fresh run
+    fresh = not (run_dir / "checkpoints" / "manifest.json").exists()
+    adapter = GradTTSAdapter(cfg, init_from if fresh else None)
     identity = run_identity(
         cfg.identity_config() | {"init_from_sha256": base_sha},
         str(HERE),
@@ -146,7 +150,6 @@ def build_engine(cfg: TrainConfig) -> GradTTSEngine:
         identity,
         params=resolved,
         tags=tags,
-        resolved=resolved,
         keep_steps=cfg.adapt.keep_steps if cfg.adapt else (),
     )
 

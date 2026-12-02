@@ -36,7 +36,6 @@ engine:
   keep_checkpoints: 2
   stop_after_step: 0  # test hook: behave as if SIGTERM arrived after this step
   experiment: ???
-  run_name: ${run_name}
 
 hydra:  # the run directory, MLflow and config.json hold everything; Hydra writes nothing itself
   output_subdir: null

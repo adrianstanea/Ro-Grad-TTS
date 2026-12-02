@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 import torch
+from ro_tts_train import read_status
 
 HERE = Path(__file__).resolve().parents[1]
 VAL = Path(os.environ.get("ROUND1_MANIFEST", "/store/manifests/swara1-round1-f30751f/val.jsonl"))
@@ -87,7 +88,7 @@ def test_aa_controls_match_bitwise(controls):
     assert {"loss", "dur", "prior", "diff", "grad_norm/encoder", "grad_norm/decoder", "lr"} <= rows[0].keys()
     assert rows == _rows(b)
     assert _same_weights(_final(a)["model"], _final(b)["model"])
-    assert json.loads((a / "status.json").read_text())["state"] == "finished"
+    assert read_status(a).state == "finished"
     cfg = json.loads((a / "config.json").read_text())
     assert cfg["arm"] == "round2_s2" and cfg["model"]["n_stress"] == 3 and cfg["engine"]["batch_size"] == 2
 
@@ -97,7 +98,7 @@ def test_resume_matches_uninterrupted(manifests, controls, tmp_path, stop_at):
     run_dir = tmp_path / "run"
     first = _run(manifests, run_dir, f"engine.stop_after_step={stop_at}")
     assert "stopped at step" in first.stdout
-    assert json.loads((run_dir / "status.json").read_text())["state"] == "stopped"
+    assert read_status(run_dir).state == "stopped"
     second = _run(manifests, run_dir)
     assert f"resumed step-{stop_at:09d}.pt at step {stop_at}" in second.stdout
     assert _rows(run_dir) == _rows(controls[0])
@@ -179,9 +180,8 @@ def test_adaptation_starts_from_base_weights_and_keeps_steps(manifests, controls
         ["experiment=round2_s2", "adapt=bas_10", f"adapt.init_from={base}", f"data.manifest_dir={manifests}"]
     )
     from gradtts_ro.adapter import GradTTSAdapter
-    from gradtts_ro.text_processing import symbols
 
-    model = GradTTSAdapter(cfg.model, cfg.data.n_feats, len(symbols) + 1, 1e-4, cfg.adapt.init_from).build_model()
+    model = GradTTSAdapter(cfg, cfg.adapt.init_from).build_model()
     assert _same_weights(model.state_dict(), _final(controls[0])["model"])
     fresh = tmp_path / "fresh"
     _run(manifests, fresh, "engine.max_steps=5", "engine.batch_size=4", "data.train_split=adapt_bas_10")
@@ -215,7 +215,7 @@ def test_adaptation_resumes_after_the_base_is_gone_and_refuses_another_base(mani
     base.unlink()  # e.g. rotated away by the still-running base run
     second = _run(manifests, run_dir, *args)
     assert "resumed step-000000002.pt at step 2" in second.stdout
-    assert json.loads((run_dir / "status.json").read_text())["state"] == "finished"
+    assert read_status(run_dir).state == "finished"
     assert (run_dir / "kept" / "step-000000004.pt").exists()
     wrong_arm = tmp_path / "marks.pt"
     torch.save({"model": _final(controls[0])["model"], "arm": "round1_marks"}, wrong_arm)
