@@ -44,7 +44,7 @@ def test_round_arms_match_legacy_params(arm):
     assert cfg.optim.lr == legacy.learning_rate and cfg.engine.batch_size == legacy.batch_size == 16
     assert d.train_manifest == "/store/manifests/swara1-round1-f30751f/train.jsonl"
     e = cfg.engine
-    assert e.max_steps == 1_125_000 and e.seed == 5 and e.mixed_precision == "no" and e.deterministic
+    assert e.max_steps == 500_000 and e.seed == 5 and e.mixed_precision == "no" and e.deterministic
     assert e.clip_groups == {"encoder": 1.0, "decoder": 1.0} and e.compile_targets == ()
     assert e.run_dir == f"/store/runs/gradtts/{arm}/seed-5" and e.run_uid == f"gradtts-{arm}-seed5"
     assert e.experiment == f"{arm.split('_')[0]}-gradtts"

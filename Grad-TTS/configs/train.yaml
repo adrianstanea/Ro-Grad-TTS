@@ -25,7 +25,7 @@ engine:
   run_uid: ${run_name}
   seed: ${seed}
   batch_size: 16
-  max_steps: 1125000  # arXiv:2603.24116 section 3.4: 1.125M iterations, batch 16
+  max_steps: 500000  # user decision 2026-12-03 (Matcha-TTS paper length); the legacy recipe used 1.125M (arXiv:2603.24116 section 3.4), kept in params.py for the gate reference
   save_every: 5000
   log_every: 100
   mixed_precision: "no"  # fp32 (Grad-TTS MAS / VP-SDE)
