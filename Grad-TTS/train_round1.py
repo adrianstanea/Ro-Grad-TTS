@@ -154,7 +154,7 @@ def main() -> int:
             consumed += 1
 
             if step % args.log_every == 0:
-                rec = {"step": step, "epoch": epoch, "dur": dur_loss.item(), "prior": prior_loss.item(),
+                rec = {"step": step, "epoch": epoch, "time": time.time(), "dur": dur_loss.item(), "prior": prior_loss.item(),
                        "diff": diff_loss.item(), "enc_norm": float(enc_norm), "dec_norm": float(dec_norm)}
                 metrics.write(json.dumps(rec) + "\n")
                 metrics.flush()
