@@ -48,6 +48,8 @@ def parse_args():
     ap.add_argument("--num-workers", type=int, default=4)
     ap.add_argument("--run-dir", type=Path, default=None, help="default: <params.log_dir>/seed-<seed>")
     ap.add_argument("--stop-after-step", type=int, default=0, help="test hook: behave as if SIGTERM arrived")
+    ap.add_argument("--compile", action="store_true",
+                    help="torch.compile encoder and score-network forwards (dynamic shapes); checkpoints unchanged")
     ap.add_argument("--deterministic", action="store_true",
                     help="deterministic CUDA kernels (slower); used to check resume on the GPU bit for bit")
     return ap.parse_args()
@@ -98,6 +100,9 @@ def main() -> int:
     model = GradTTS(len(symbols) + 1, 1, None, p.n_enc_channels, p.filter_channels, p.filter_channels_dp,
                     p.n_heads, p.n_enc_layers, p.enc_kernel, p.enc_dropout, p.window_size, p.n_feats, p.dec_dim,
                     p.beta_min, p.beta_max, p.pe_scale, n_stress=p.n_stress).to(device)
+    if args.compile:  # compile forwards, not modules, so state_dict keys and checkpoints stay identical
+        model.encoder.forward = torch.compile(model.encoder.forward, dynamic=True)
+        model.decoder.estimator.forward = torch.compile(model.decoder.estimator.forward, dynamic=True)
     optimizer = torch.optim.Adam(model.parameters(), lr=p.learning_rate)
 
     identity = run_identity(run_config(args), str(HERE), p.train_filelist_path)
