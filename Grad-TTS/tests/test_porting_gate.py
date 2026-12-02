@@ -71,6 +71,8 @@ def capture(path, arm, manifests, tmp_path, *extra):
         cmd.append("--deterministic")
     env = os.environ.copy()
     env.pop("MLFLOW_TRACKING_URI", None)
+    if not GPU:
+        env["CUDA_VISIBLE_DEVICES"] = ""  # the CPU gate stays on the CPU in a GPU container too
     res = subprocess.run(cmd, cwd=HERE, env=env, capture_output=True, text=True, timeout=1800)
     assert res.returncode == 0, res.stdout[-2000:] + res.stderr[-4000:]
     rec = torch.load(out, weights_only=True)

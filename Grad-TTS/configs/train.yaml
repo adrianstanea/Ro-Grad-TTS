@@ -1,10 +1,11 @@
 # Grad-TTS on the shared engine: python train_engine.py experiment=<arm> seed=<N> [compile=inductor] [adapt=<set>]
+# experiment is mandatory, so an adaptation can't silently fall back to the round1 arm.
 # Validated after composition by gradtts_ro.config.TrainConfig (unknown keys are refused).
 defaults:
   - _self_
   - data: swara_round1
   - model: gradtts
-  - experiment: round1
+  - experiment: ???  # round1 | round1_marks | round2_s2, always explicit
   - compile: eager
   - adapt: null
   - override hydra/job_logging: disabled

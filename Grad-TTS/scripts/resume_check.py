@@ -11,6 +11,7 @@ bit-identical to control A, and the controls to each other. Prints one JSON verd
 """
 
 import argparse
+import itertools
 import json
 import subprocess
 import sys
@@ -84,10 +85,15 @@ def main():
     ap.add_argument("--steps", type=int, default=30)
     ap.add_argument("--stop", type=int, action="append", default=[])
     args, overrides = ap.parse_known_args()
+    if args.out.exists() and any(args.out.iterdir()):
+        sys.exit(f"{args.out} is not empty; old runs would be resumed instead of rerun")
     manifests = args.out / "manifests"
-    manifests.mkdir(parents=True, exist_ok=True)
+    manifests.mkdir(parents=True)
     with open(SRC, encoding="utf-8") as fh:
-        (manifests / "train.jsonl").write_text("".join(next(fh) for _ in range(args.rows)), encoding="utf-8")
+        lines = list(itertools.islice(fh, args.rows))
+    if len(lines) != args.rows:
+        sys.exit(f"{SRC} has only {len(lines)} rows")
+    (manifests / "train.jsonl").write_text("".join(lines), encoding="utf-8")
     a, b = args.out / "control_a", args.out / "control_b"
     for d in (a, b):
         run(d, manifests, args.steps, overrides)

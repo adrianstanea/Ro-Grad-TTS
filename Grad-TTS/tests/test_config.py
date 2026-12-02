@@ -51,7 +51,7 @@ def test_round_arms_match_legacy_params(arm):
 
 
 def test_compile_group_sets_engine_targets():
-    cfg = train_engine.load_config(["compile=inductor"])
+    cfg = train_engine.load_config(["experiment=round1", "compile=inductor"])
     assert cfg.engine.compile_targets == ("encoder", "decoder.estimator")
 
 
@@ -70,7 +70,7 @@ def test_compile_group_sets_engine_targets():
 )
 def test_bad_configs_are_refused(override, message):
     with pytest.raises(ValidationError, match=message):
-        train_engine.load_config([override])
+        train_engine.load_config(["experiment=round1", override])
 
 
 @pytest.mark.parametrize("name, batch", [("bas_10", 4), ("bas_950", 16), ("sgs_10", 4), ("sgs_950", 16)])
@@ -83,6 +83,15 @@ def test_adaptation_sets(name, batch):
     assert cfg.engine.run_dir == f"/store/runs/gradtts/adapt/round1/{name}/seed-1"
     assert cfg.engine.run_uid == f"gradtts-round1-adapt_{name}-seed1"
     with pytest.raises(MissingMandatoryValue):
-        train_engine.load_config([f"adapt={name}"])  # init_from is required
+        train_engine.load_config(["experiment=round1", f"adapt={name}"])  # init_from is required
     with pytest.raises(ValidationError, match="keep_steps"):
-        train_engine.load_config([f"adapt={name}", "adapt.init_from=/b.pt", "adapt.keep_steps=[400,120]"])
+        train_engine.load_config(
+            ["experiment=round1", f"adapt={name}", "adapt.init_from=/b.pt", "adapt.keep_steps=[400,120]"]
+        )
+
+
+def test_experiment_is_mandatory():
+    from hydra.errors import ConfigCompositionException
+
+    with pytest.raises(ConfigCompositionException, match="experiment"):
+        train_engine.load_config(["seed=1"])

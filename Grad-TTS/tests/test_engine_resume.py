@@ -122,8 +122,9 @@ def test_invalid_config_is_refused_before_training(manifests, tmp_path):
     assert not (tmp_path / "run").exists()
 
 
-def test_mlflow_one_run_across_resume(manifests, tmp_path):
+def test_mlflow_one_run_across_resume(manifests, tmp_path, monkeypatch):
     mlflow = pytest.importorskip("mlflow")
+    monkeypatch.setenv("MLFLOW_ALLOW_FILE_STORE", "true")  # this process reads the file store too
     uri = f"file://{tmp_path / 'mlruns'}"
     env = {"MLFLOW_TRACKING_URI": uri, "MLFLOW_ALLOW_FILE_STORE": "true"}  # file store for tests only
     run_dir = tmp_path / "run"
@@ -186,3 +187,37 @@ def test_adaptation_starts_from_base_weights_and_keeps_steps(manifests, controls
     _run(manifests, fresh, "engine.max_steps=5", "engine.batch_size=4", "data.train_split=adapt_bas_10")
     assert _rows(fresh)[0]["loss"] != _rows(run_dir)[0]["loss"]
     assert cfg.engine.batch_size == 4 and cfg.adapt.keep_steps == (120, 400, 1000, 4000)
+
+
+def test_adaptation_resumes_after_the_base_is_gone_and_refuses_another_base(manifests, controls, tmp_path):
+    import shutil
+
+    src = (
+        controls[0]
+        / "checkpoints"
+        / json.loads((controls[0] / "checkpoints" / "manifest.json").read_text())["generations"][-1]["file"]
+    )
+    base = tmp_path / "base.pt"
+    shutil.copyfile(src, base)
+    run_dir = tmp_path / "adapt"
+    args = (
+        "adapt=bas_10",
+        f"adapt.init_from={base}",
+        "adapt.keep_steps=[4]",
+        "engine.max_steps=5",
+        "engine.batch_size=4",
+    )
+    _run(manifests, run_dir, *args, "engine.stop_after_step=2")
+    other = tmp_path / "other.pt"
+    torch.save({"model": {k: v + 1 for k, v in _final(controls[0])["model"].items()}}, other)
+    res = _run(manifests, run_dir, *args[:1], f"adapt.init_from={other}", *args[2:], check=False)
+    assert res.returncode != 0 and "differs from the base this run started from" in res.stderr
+    base.unlink()  # e.g. rotated away by the still-running base run
+    second = _run(manifests, run_dir, *args)
+    assert "resumed step-000000002.pt at step 2" in second.stdout
+    assert json.loads((run_dir / "status.json").read_text())["state"] == "finished"
+    assert (run_dir / "kept" / "step-000000004.pt").exists()
+    wrong_arm = tmp_path / "marks.pt"
+    torch.save({"model": _final(controls[0])["model"], "arm": "round1_marks"}, wrong_arm)
+    res = _run(manifests, tmp_path / "adapt2", "adapt=bas_10", f"adapt.init_from={wrong_arm}", check=False)
+    assert res.returncode != 0 and "trained for arm round1_marks, not round2_s2" in res.stderr
