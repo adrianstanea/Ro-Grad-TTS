@@ -48,6 +48,8 @@ def parse_args():
     ap.add_argument("--num-workers", type=int, default=4)
     ap.add_argument("--run-dir", type=Path, default=None, help="default: <params.log_dir>/seed-<seed>")
     ap.add_argument("--stop-after-step", type=int, default=0, help="test hook: behave as if SIGTERM arrived")
+    ap.add_argument("--deterministic", action="store_true",
+                    help="deterministic CUDA kernels (slower); used to check resume on the GPU bit for bit")
     return ap.parse_args()
 
 
@@ -72,6 +74,11 @@ def main() -> int:
         sys.exit("set GRADTTS_ARM=round1|round1_marks|round2_s2")
     run_dir = args.run_dir or Path(p.log_dir) / f"seed-{args.seed}"
     run_dir.mkdir(parents=True, exist_ok=True)
+    if args.deterministic:
+        os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")  # must precede the first cuBLAS call
+        torch.use_deterministic_algorithms(True)
+        torch.backends.cudnn.benchmark = False
+        torch.backends.cudnn.deterministic = True
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     dataset = TextMelDataset(p.train_filelist_path, None, p.add_blank, p.n_fft, p.n_feats, p.sample_rate,
