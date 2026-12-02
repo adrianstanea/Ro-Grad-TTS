@@ -28,7 +28,11 @@ import train_engine  # noqa: E402
 from gradtts_ro.adapter import GradTTSAdapter  # noqa: E402
 
 SEED = 1
-EXPECTED = {}  # filled from the pre-change code (see the module docstring)
+EXPECTED = {  # computed from the pre-change code (see the module docstring)
+    "round1": "b4423929a396f040ae6ad6b7807f3d366a6f500db0c6f46b50db2ccedd3e5038",
+    "round1_marks": "b4423929a396f040ae6ad6b7807f3d366a6f500db0c6f46b50db2ccedd3e5038",
+    "round2_s2": "128c62811742759846b79e0bfde14362027caf346e57c7732e86779dfa7a7fe3",
+}
 
 
 def fingerprint(model: torch.nn.Module) -> str:
