@@ -32,8 +32,8 @@ import params as p
 from data import TextMelBatchCollate, TextMelDataset
 from gradtts_ro.model import GradTTS
 from gradtts_ro.text_processing import symbols
-from ro_tts_train import (CheckpointStore, GracefulStop, ResumableBatchSampler, capture_rng, check_identity,
-                          restore_rng, run_identity)
+from ro_tts_train import (CheckpointStore, GracefulStop, ResumableBatchSampler, RunTracker, capture_rng,
+                          check_identity, experiment_name, restore_rng, run_identity)
 
 HERE = Path(__file__).resolve().parent
 
@@ -109,6 +109,25 @@ def main() -> int:
     store = CheckpointStore(run_dir / "checkpoints", run_uid=f"gradtts-{p.arm}-seed{args.seed}")
     step = 0
     state, gen = store.load_latest(map_location="cpu")  # RNG states must stay on CPU; load_state_dict moves weights
+
+    # MLflow (ADR 0004): one run per run directory, its id kept in run.json and in every checkpoint.
+    if (state is not None and state["identity"].get("mlflow_run_id") is None
+            and os.environ.get("MLFLOW_TRACKING_URI") and not (run_dir / "run.json").exists()):
+        sys.exit("this run's checkpoints were made without MLflow tracking; unset MLFLOW_TRACKING_URI to resume it")
+    run_name = f"gradtts-{p.arm}-seed{args.seed}"
+    tracker = RunTracker.open(
+        run_dir, experiment_name("gradtts", p.arm), run_name, params=run_config(args),
+        tags={"model": "gradtts", "arm": p.arm, "seed": args.seed, "round": p.arm.split("_", 1)[0],
+              "umbrella_sha": os.environ.get("RO_TTS_UMBRELLA_SHA", "unknown"), "code_commit": identity["code_commit"],
+              "train_manifest_sha256": identity["train_manifest_sha256"], "image": identity["image"],
+              "torch": identity["torch"], "deterministic": args.deterministic, "compile": args.compile})
+    identity["mlflow_run_id"] = tracker.run_id
+    import atexit  # pylint: disable=import-outside-toplevel
+
+    atexit.register(lambda: tracker.close("FAILED") if tracker.enabled else None)  # crash -> FAILED
+    if state is None:
+        tracker.log_dict(run_config(args), "config/run_config.json")
+        tracker.log_dict(identity, "config/identity.json")
     if state is not None:
         check_identity(state["identity"], identity)
         model.load_state_dict(state["model"])
@@ -160,6 +179,7 @@ def main() -> int:
                 metrics.flush()
                 for k in ("dur", "prior", "diff", "enc_norm", "dec_norm"):
                     writer.add_scalar(f"train/{k}", rec[k], step)
+                tracker.log_metrics({f"train/{k}": rec[k] for k in ("dur", "prior", "diff", "enc_norm", "dec_norm")}, step)
 
             if args.stop_after_step and step == args.stop_after_step:
                 stop.requested = True
@@ -168,6 +188,7 @@ def main() -> int:
             if stop.requested:
                 write_status(run_dir, state="stopped", step=step, signal=stop.signum)
                 print(f"[train_round1] stopped at step {step}; checkpoint saved")
+                tracker.close("KILLED")
                 store.close()
                 return 0
             if step >= args.max_steps:
@@ -176,6 +197,7 @@ def main() -> int:
             sampler.set_epoch(epoch + 1)
 
     write_status(run_dir, state="finished", step=step)
+    tracker.close("FINISHED")
     store.close()
     return 0
 

@@ -30,8 +30,10 @@ def manifests(tmp_path_factory):
     return d
 
 
-def _run(manifests, run_dir, *extra):
-    env = os.environ | {"GRADTTS_ARM": "round2_s2", "ROUND1_MANIFESTS": str(manifests)}
+def _run(manifests, run_dir, *extra, extra_env=None):
+    env = os.environ | {"GRADTTS_ARM": "round2_s2", "ROUND1_MANIFESTS": str(manifests)} | (extra_env or {})
+    if not extra_env:
+        env.pop("MLFLOW_TRACKING_URI", None)
     cmd = [sys.executable, "train_round1.py", "--seed", "3", "--batch-size", "2", "--max-steps", str(STEPS),
            "--save-every", "4", "--log-every", "1", "--num-workers", "2", "--run-dir", str(run_dir), *extra]
     res = subprocess.run(cmd, cwd=HERE, env=env, capture_output=True, text=True, timeout=1800)
@@ -90,3 +92,23 @@ def test_resume_refuses_changed_identity(manifests, controls, tmp_path):
                           "--num-workers", "0", "--run-dir", str(run_dir)],
                          cwd=HERE, env=env, capture_output=True, text=True, timeout=600)
     assert res.returncode != 0 and "run identity changed" in res.stderr
+
+
+def test_mlflow_one_run_across_resume(manifests, tmp_path):
+    mlflow = pytest.importorskip("mlflow")
+    uri = f"file://{tmp_path / 'mlruns'}"
+    run_dir = tmp_path / "run"
+    _run(manifests, run_dir, "--stop-after-step", "3", extra_env={"MLFLOW_TRACKING_URI": uri})
+    run_id = json.loads((run_dir / "run.json").read_text())["mlflow_run_id"]
+    _run(manifests, run_dir, extra_env={"MLFLOW_TRACKING_URI": uri})
+    assert json.loads((run_dir / "run.json").read_text())["mlflow_run_id"] == run_id
+    man = json.loads((run_dir / "checkpoints" / "manifest.json").read_text())
+    ckpt = torch.load(run_dir / "checkpoints" / man["generations"][-1]["file"], weights_only=True)
+    assert ckpt["identity"]["mlflow_run_id"] == run_id
+    client = mlflow.tracking.MlflowClient(tracking_uri=uri)
+    run = client.get_run(run_id)
+    assert run.info.status == "FINISHED" and run.data.tags["arm"] == "round2_s2"
+    exp = client.get_experiment(run.info.experiment_id)
+    assert exp.name == "round2-gradtts" and run.info.run_name == "gradtts-round2_s2-seed3"
+    assert [m.step for m in client.get_metric_history(run_id, "train/dur")] == list(range(1, STEPS + 1))
+    assert len(client.search_runs([run.info.experiment_id])) == 1
