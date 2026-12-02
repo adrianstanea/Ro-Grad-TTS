@@ -66,7 +66,7 @@ _ARMS = {
 arm = _os.environ.get('GRADTTS_ARM')
 stress_mode, n_stress = _ARMS[arm] if arm else (None, 0)
 if arm:
-    _manifests = _os.environ.get('ROUND1_MANIFESTS', '/store/manifests/swara1-round1-76c18fa')
+    _manifests = _os.environ.get('ROUND1_MANIFESTS', '/store/manifests/swara1-round1-f30751f')
     train_filelist_path = f'{_manifests}/train.jsonl'
     valid_filelist_path = f'{_manifests}/val.jsonl'
     log_dir = _os.environ.get('GRADTTS_LOG_DIR', f'/store/runs/gradtts/{arm}')

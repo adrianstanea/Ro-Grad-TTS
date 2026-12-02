@@ -13,7 +13,7 @@ import torch
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
-MANIFEST = Path(os.environ.get("ROUND1_MANIFEST", "/store/manifests/swara1-round1-76c18fa/val.jsonl"))
+MANIFEST = Path(os.environ.get("ROUND1_MANIFEST", "/store/manifests/swara1-round1-f30751f/val.jsonl"))
 pytestmark = pytest.mark.skipif(not MANIFEST.exists(), reason="round1 manifest not mounted")
 
 ARMS = {"round1": ("none", 0), "round1_marks": ("marks", 0), "round2_s2": ("factorised", 3)}
