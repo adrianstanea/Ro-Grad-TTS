@@ -219,5 +219,5 @@ def test_adaptation_resumes_after_the_base_is_gone_and_refuses_another_base(mani
     assert (run_dir / "kept" / "step-000000004.pt").exists()
     wrong_arm = tmp_path / "marks.pt"
     torch.save({"model": _final(controls[0])["model"], "arm": "round1_marks"}, wrong_arm)
-    res = _run(manifests, tmp_path / "adapt2", "adapt=bas_10", f"adapt.init_from={wrong_arm}", check=False)
+    res = _run(manifests, tmp_path / "adapt2", "adapt=bas_10", f"adapt.init_from={wrong_arm}", *args[2:], check=False)
     assert res.returncode != 0 and "trained for arm round1_marks, not round2_s2" in res.stderr
