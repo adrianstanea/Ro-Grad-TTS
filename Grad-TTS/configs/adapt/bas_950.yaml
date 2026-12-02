@@ -1,0 +1,15 @@
+# @package _global_
+# Speaker adaptation (arXiv:2603.24116 section 3.4): BAS, 950 utterances, batch 16;
+# weights from adapt.init_from (fresh optimizer); weights kept at 120/400/1000 (paper) and 4000 steps.
+adapt:
+  name: bas_950
+  init_from: ???
+  keep_steps: [120, 400, 1000, 4000]
+data:
+  train_split: adapt_bas_950
+run_name: gradtts-${arm}-adapt_bas_950-seed${seed}
+engine:
+  run_dir: ${run_root}/adapt/${arm}/bas_950/seed-${seed}
+  batch_size: 16
+  max_steps: 4000
+  save_every: 1000

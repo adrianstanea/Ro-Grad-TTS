@@ -55,6 +55,8 @@ save_every = 25
 out_size = fix_len_compatibility(2*22050//256)
 
 # --- Round 1-3 arms (dissertation repo: docs/ROUND1.md) -------------------------------------
+# LEGACY: read only by train_round1.py, the porting-gate reference. Round runs use train_engine.py
+# with configs/ (Hydra, validated by gradtts_ro.config.TrainConfig).
 # Select with GRADTTS_ARM=round1 | round1_marks | round2_s2. Unset keeps the legacy setup above.
 import os as _os
 

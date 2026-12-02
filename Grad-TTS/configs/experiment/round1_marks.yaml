@@ -1,0 +1,9 @@
+# @package _global_
+# arXiv:2603.24116 setup: stress marks kept as tokens
+arm: round1_marks
+data:
+  stress_mode: marks
+model:
+  n_stress: 0
+engine:
+  experiment: round1-gradtts

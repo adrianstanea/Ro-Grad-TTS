@@ -1,0 +1,41 @@
+# Grad-TTS on the shared engine: python train_engine.py experiment=<arm> seed=<N> [compile=inductor] [adapt=<set>]
+# Validated after composition by gradtts_ro.config.TrainConfig (unknown keys are refused).
+defaults:
+  - _self_
+  - data: swara_round1
+  - model: gradtts
+  - experiment: round1
+  - compile: eager
+  - adapt: null
+  - override hydra/job_logging: disabled
+  - override hydra/hydra_logging: disabled
+
+model_name: gradtts
+arm: ???
+seed: 1
+run_root: /store/runs/gradtts
+run_name: gradtts-${arm}-seed${seed}
+
+optim:
+  lr: 1.0e-4
+
+engine:
+  run_dir: ${run_root}/${arm}/seed-${seed}
+  run_uid: ${run_name}
+  seed: ${seed}
+  batch_size: 16
+  max_steps: 1125000  # arXiv:2603.24116 section 3.4: 1.125M iterations, batch 16
+  save_every: 5000
+  log_every: 100
+  mixed_precision: "no"  # fp32 (Grad-TTS MAS / VP-SDE)
+  deterministic: true  # bitwise resume on the V100 at no measured cost (docs/ROUND1.md section 8)
+  clip_groups: {encoder: 1.0, decoder: 1.0}
+  reseed_every_step: true
+  num_workers: 4
+  experiment: ???
+  run_name: ${run_name}
+
+hydra:  # the run directory, MLflow and config.json hold everything; Hydra writes nothing itself
+  output_subdir: null
+  run:
+    dir: .

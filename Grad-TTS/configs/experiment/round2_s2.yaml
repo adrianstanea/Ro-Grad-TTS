@@ -1,0 +1,9 @@
+# @package _global_
+# Round 2 S2: factorised stress, zero-initialised stress embedding
+arm: round2_s2
+data:
+  stress_mode: factorised
+model:
+  n_stress: 3
+engine:
+  experiment: round2-gradtts

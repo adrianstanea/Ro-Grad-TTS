@@ -1,0 +1,12 @@
+# Frozen Round 1 manifests (JSONL, packages/ro_tts_data); phonemes encoded by ro_tts_frontend.
+manifest_dir: /store/manifests/swara1-round1-f30751f
+train_split: train
+stress_mode: none
+add_blank: true
+n_feats: 80
+n_fft: 1024
+sample_rate: 22050
+hop_length: 256
+win_length: 1024
+f_min: 0
+f_max: 8000

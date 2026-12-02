@@ -1,0 +1,163 @@
+"""ADR 0013 A0-A3 for Grad-TTS through the shared engine (train_engine.py), on CPU.
+
+As tests/test_resume.py for the legacy loop: 10 utterances, batch 2 -> 5 batches per epoch, so a
+stop after step 3 is mid-epoch and after step 5 the epoch boundary. Two uninterrupted A/A controls
+must match bit for bit; each resumed run must match them bit for bit in every logged quantity and
+in the final weights. Two DataLoader workers exercise prefetching. Also: a changed identity is
+refused (A0), one MLflow run per run directory, adaptation from a base checkpoint with kept steps.
+"""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+
+HERE = Path(__file__).resolve().parents[1]
+VAL = Path(os.environ.get("ROUND1_MANIFEST", "/store/manifests/swara1-round1-f30751f/val.jsonl"))
+pytestmark = pytest.mark.skipif(not VAL.exists(), reason="round1 manifest not mounted")
+STEPS = 8
+
+
+@pytest.fixture(scope="module")
+def manifests(tmp_path_factory):
+    d = tmp_path_factory.mktemp("manifests")
+    rows = VAL.read_text(encoding="utf-8").splitlines()[:10]
+    for name in ("train.jsonl", "adapt_bas_10.jsonl"):
+        (d / name).write_text("\n".join(rows) + "\n", encoding="utf-8")
+    return d
+
+
+def _run(manifests, run_dir, *overrides, env_extra=None, check=True):
+    env = os.environ | (env_extra or {})
+    if not env_extra:
+        env.pop("MLFLOW_TRACKING_URI", None)
+    cmd = [sys.executable, "train_engine.py", "experiment=round2_s2", "seed=3", f"data.manifest_dir={manifests}",
+           "engine.batch_size=2", f"engine.max_steps={STEPS}", "engine.save_every=4", "engine.log_every=1",
+           "engine.num_workers=2", f"engine.run_dir={run_dir}", "engine.deterministic=false", *overrides]
+    res = subprocess.run(cmd, cwd=HERE, env=env, capture_output=True, text=True, timeout=1800)
+    if check:
+        assert res.returncode == 0, res.stdout[-2000:] + res.stderr[-4000:]
+    return res
+
+
+def _rows(run_dir):
+    rows = [json.loads(line) for line in (run_dir / "metrics.jsonl").read_text().splitlines()]
+    return [{k: v for k, v in r.items() if k not in ("time", "elapsed")} for r in rows]  # wall clock differs
+
+
+def _final(run_dir, step=STEPS):
+    man = json.loads((run_dir / "checkpoints" / "manifest.json").read_text())
+    last = man["generations"][-1]
+    assert last["step"] == step
+    return torch.load(run_dir / "checkpoints" / last["file"], weights_only=True)
+
+
+def _same_weights(a, b):
+    return a.keys() == b.keys() and all(torch.equal(a[k], b[k]) for k in a)
+
+
+@pytest.fixture(scope="module")
+def controls(manifests, tmp_path_factory):
+    dirs = [tmp_path_factory.mktemp(name) / "run" for name in ("control_a", "control_b")]
+    for d in dirs:
+        _run(manifests, d)
+    return dirs
+
+
+def test_aa_controls_match_bitwise(controls):
+    a, b = controls
+    rows = _rows(a)
+    assert [r["step"] for r in rows] == list(range(1, STEPS + 1))
+    assert {"loss", "dur", "prior", "diff", "grad_norm/encoder", "grad_norm/decoder", "lr"} <= rows[0].keys()
+    assert rows == _rows(b)
+    assert _same_weights(_final(a)["model"], _final(b)["model"])
+    assert json.loads((a / "status.json").read_text())["state"] == "finished"
+    cfg = json.loads((a / "config.json").read_text())
+    assert cfg["arm"] == "round2_s2" and cfg["model"]["n_stress"] == 3 and cfg["engine"]["batch_size"] == 2
+
+
+@pytest.mark.parametrize("stop_at", [3, 5], ids=["mid-epoch", "epoch-boundary"])
+def test_resume_matches_uninterrupted(manifests, controls, tmp_path, stop_at):
+    run_dir = tmp_path / "run"
+    first = _run(manifests, run_dir, f"engine.stop_after_step={stop_at}")
+    assert "stopped at step" in first.stdout
+    assert json.loads((run_dir / "status.json").read_text())["state"] == "stopped"
+    second = _run(manifests, run_dir)
+    assert f"resumed step-{stop_at:09d}.pt at step {stop_at}" in second.stdout
+    assert _rows(run_dir) == _rows(controls[0])
+    final = _final(run_dir)
+    ctrl = _final(controls[0])
+    assert _same_weights(final["model"], ctrl["model"])
+    assert torch.equal(final["optimizer"]["state"][0]["exp_avg"], ctrl["optimizer"]["state"][0]["exp_avg"])
+
+
+def test_resume_refuses_changed_identity(manifests, tmp_path):
+    run_dir = tmp_path / "run"
+    _run(manifests, run_dir, "engine.stop_after_step=2")
+    res = _run(manifests, run_dir, "optim.lr=2e-4", check=False)  # trajectory config changed
+    assert res.returncode != 0 and "run identity changed" in res.stderr
+
+
+def test_invalid_config_is_refused_before_training(manifests, tmp_path):
+    res = _run(manifests, tmp_path / "run", "model.n_stress=0", check=False)  # round2_s2 needs 3
+    assert res.returncode != 0 and "arm round2_s2 needs" in res.stderr
+    res = _run(manifests, tmp_path / "run", "+engine.typo=1", check=False)
+    assert res.returncode != 0 and "Extra inputs are not permitted" in res.stderr
+    assert not (tmp_path / "run").exists()
+
+
+def test_mlflow_one_run_across_resume(manifests, tmp_path):
+    mlflow = pytest.importorskip("mlflow")
+    uri = f"file://{tmp_path / 'mlruns'}"
+    env = {"MLFLOW_TRACKING_URI": uri, "MLFLOW_ALLOW_FILE_STORE": "true"}  # file store for tests only
+    run_dir = tmp_path / "run"
+    _run(manifests, run_dir, "engine.stop_after_step=3", env_extra=env)
+    run_id = json.loads((run_dir / "run.json").read_text())["mlflow_run_id"]
+    _run(manifests, run_dir, env_extra=env)
+    assert json.loads((run_dir / "run.json").read_text())["mlflow_run_id"] == run_id
+    assert _final(run_dir)["identity"]["mlflow_run_id"] == run_id
+    client = mlflow.tracking.MlflowClient(tracking_uri=uri)
+    run = client.get_run(run_id)
+    assert run.info.status == "FINISHED" and run.data.tags["arm"] == "round2_s2"
+    assert run.data.params["model.n_stress"] == "3" and run.data.params["engine.batch_size"] == "2"
+    exp = client.get_experiment(run.info.experiment_id)
+    assert exp.name == "round2-gradtts" and run.info.run_name == "gradtts-round2_s2-seed3"
+    assert [m.step for m in client.get_metric_history(run_id, "train/dur")] == list(range(1, STEPS + 1))
+    arts = {a.path for a in client.list_artifacts(run_id, "config")}
+    assert {"config/resolved.json", "config/identity.json", "config/engine.json"} <= arts
+    assert len(client.search_runs([run.info.experiment_id])) == 1
+
+
+def test_adaptation_starts_from_base_weights_and_keeps_steps(manifests, controls, tmp_path):
+    base = controls[0] / "checkpoints" / json.loads((controls[0] / "checkpoints" / "manifest.json").read_text())[
+        "generations"][-1]["file"]
+    run_dir = tmp_path / "adapt"
+    _run(manifests, run_dir, "adapt=bas_10", f"adapt.init_from={base}", "adapt.keep_steps=[2,5]",
+         "engine.max_steps=5", "engine.batch_size=4")
+    kept = sorted(p.name for p in (run_dir / "kept").iterdir())
+    assert kept == ["step-000000002.pt", "step-000000005.pt"]
+    final = _final(run_dir, step=5)
+    assert final["identity"]["config_sha256"] != _final(controls[0])["identity"]["config_sha256"]
+    assert torch.equal(torch.load(run_dir / "kept" / kept[1], weights_only=True)["model"]["encoder.emb.weight"],
+                       final["model"]["encoder.emb.weight"])
+    # fresh optimizer: Adam's step count restarts at 0 (5 steps here), not 8 + 5
+    assert int(final["optimizer"]["state"][0]["step"]) == 5
+    # the base weights are what the adaptation starts from (and a random init is not)
+    sys.path.insert(0, str(HERE))
+    import train_engine
+
+    cfg = train_engine.load_config(["experiment=round2_s2", "adapt=bas_10", f"adapt.init_from={base}",
+                                    f"data.manifest_dir={manifests}"])
+    from gradtts_ro.adapter import GradTTSAdapter
+    from gradtts_ro.text_processing import symbols
+
+    model = GradTTSAdapter(cfg.model, cfg.data.n_feats, len(symbols) + 1, 1e-4, cfg.adapt.init_from).build_model()
+    assert _same_weights(model.state_dict(), _final(controls[0])["model"])
+    fresh = tmp_path / "fresh"
+    _run(manifests, fresh, "engine.max_steps=5", "engine.batch_size=4", "data.train_split=adapt_bas_10")
+    assert _rows(fresh)[0]["loss"] != _rows(run_dir)[0]["loss"]
+    assert cfg.engine.batch_size == 4 and cfg.adapt.keep_steps == (120, 400, 1000, 4000)

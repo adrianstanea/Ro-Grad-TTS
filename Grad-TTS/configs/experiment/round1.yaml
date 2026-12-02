@@ -1,0 +1,9 @@
+# @package _global_
+# baseline: stress marks removed, no stress input
+arm: round1
+data:
+  stress_mode: none
+model:
+  n_stress: 0
+engine:
+  experiment: round1-gradtts

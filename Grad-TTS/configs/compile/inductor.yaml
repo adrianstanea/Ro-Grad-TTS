@@ -1,0 +1,3 @@
+# @package engine
+# torch.compile the encoder and score-network forwards (dynamic shapes); checkpoints unchanged
+compile_targets: [encoder, decoder.estimator]

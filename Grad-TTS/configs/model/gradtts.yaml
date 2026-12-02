@@ -1,0 +1,15 @@
+# Grad-TTS defaults (Popov et al. 2021; values of the legacy params.py)
+n_enc_channels: 192
+filter_channels: 768
+filter_channels_dp: 256
+n_heads: 2
+n_enc_layers: 6
+enc_kernel: 3
+enc_dropout: 0.1
+window_size: 4
+dec_dim: 64
+beta_min: 0.05
+beta_max: 20.0
+pe_scale: 1000
+n_stress: 0
+out_size: 172  # fix_len_compatibility(2 * 22050 // 256): 2 s decoder crop

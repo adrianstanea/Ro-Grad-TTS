@@ -1,4 +1,8 @@
-"""Round 1-3 Grad-TTS training with exact resume (dissertation repo: docs/ROUND1.md, ADR 0013).
+"""LEGACY: Round 1-3 Grad-TTS training with exact resume (dissertation repo: docs/ROUND1.md, ADR 0013).
+
+The Round arms now run only through ``train_engine.py`` (shared ro_tts_train.Engine, Hydra configs).
+This script is kept unchanged as the verified reference of the porting gate
+(tests/test_porting_gate.py); don't start Round runs with it.
 
     GRADTTS_ARM=round1 python train_round1.py --seed 1
 
