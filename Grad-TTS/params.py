@@ -64,6 +64,8 @@ _ARMS = {
     'round2_s2': ('factorised', 3), # Round 2 S2: zero-initialised stress embedding
 }
 arm = _os.environ.get('GRADTTS_ARM')
+if arm and arm not in _ARMS:
+    raise ValueError(f'GRADTTS_ARM={arm!r} is not one of {sorted(_ARMS)}')
 stress_mode, n_stress = _ARMS[arm] if arm else (None, 0)
 if arm:
     _manifests = _os.environ.get('ROUND1_MANIFESTS', '/store/manifests/swara1-round1-f30751f')

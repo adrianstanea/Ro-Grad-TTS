@@ -74,13 +74,16 @@ def main() -> int:
     run_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
+    dataset = TextMelDataset(p.train_filelist_path, None, p.add_blank, p.n_fft, p.n_feats, p.sample_rate,
+                             p.hop_length, p.win_length, p.f_min, p.f_max, stress_mode=p.stress_mode)
+    # Seed after building the dataset: TextMelDataset reseeds Python's global RNG with params.seed,
+    # which would otherwise make every --seed share the same crop offsets (random.choice in compute_loss).
     random.seed(args.seed)
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
-
-    dataset = TextMelDataset(p.train_filelist_path, None, p.add_blank, p.n_fft, p.n_feats, p.sample_rate,
-                             p.hop_length, p.win_length, p.f_min, p.f_max, stress_mode=p.stress_mode)
     sampler = ResumableBatchSampler(len(dataset), args.batch_size, seed=args.seed)
+    if len(sampler) == 0:
+        sys.exit(f"{len(dataset)} utterances is fewer than one batch of {args.batch_size}")
     worker_gen = torch.Generator()
     loader = DataLoader(dataset, batch_sampler=sampler, collate_fn=TextMelBatchCollate(),
                         num_workers=args.num_workers, generator=worker_gen)
@@ -93,7 +96,7 @@ def main() -> int:
     identity = run_identity(run_config(args), str(HERE), p.train_filelist_path)
     store = CheckpointStore(run_dir / "checkpoints", run_uid=f"gradtts-{p.arm}-seed{args.seed}")
     step = 0
-    state, gen = store.load_latest(map_location=device)
+    state, gen = store.load_latest(map_location="cpu")  # RNG states must stay on CPU; load_state_dict moves weights
     if state is not None:
         check_identity(state["identity"], identity)
         model.load_state_dict(state["model"])
@@ -108,7 +111,11 @@ def main() -> int:
     from torch.utils.tensorboard import SummaryWriter  # pylint: disable=import-outside-toplevel
 
     writer = SummaryWriter(log_dir=str(run_dir / "tb"), purge_step=step)
-    metrics = open(run_dir / "metrics.jsonl", "a", encoding="utf-8")
+    metrics_path = run_dir / "metrics.jsonl"
+    if metrics_path.exists():  # drop rows from steps rolled back by a crash after the last checkpoint
+        kept = [l for l in metrics_path.read_text().splitlines() if l and json.loads(l)["step"] <= step]
+        metrics_path.write_text("".join(l + "\n" for l in kept))
+    metrics = open(metrics_path, "a", encoding="utf-8")
     stop = GracefulStop()
     write_status(run_dir, state="running", step=step)
 
