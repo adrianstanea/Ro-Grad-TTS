@@ -5,7 +5,6 @@ import torch
 from scipy.io.wavfile import write as write_wav
 
 from gradtts_ro.model import GradTTS
-from gradtts_ro.speakers import SpeakerMap
 from gradtts_ro.text_processing import (
     cleaned_text_to_sequence,
     create_phonemizer,
@@ -14,6 +13,7 @@ from gradtts_ro.text_processing import (
     text_to_phoneme,
 )
 from gradtts_ro.vocoder import AttrDict, HiFiGAN
+from ro_tts_data.speakers import SpeakerMap
 
 # Default model hyperparameters
 DEFAULT_CONFIG = {
@@ -186,7 +186,7 @@ class GradTTSRomanian:
     def _build(cls, config, model_path, vocoder_path, vocoder_config_path, device):
         """Internal builder: constructs models from config and paths.
 
-        The checkpoint is a bare state dict (the published models) or an engine checkpoint / kept export
+        The checkpoint is a bare state dict (the published models) or an engine checkpoint / export
         (``{"model": ...}``). The number of speaker rows is read from the weights, so R1-spk bases
         (16 rows) and their mean-row adaptations (17) load; an adaptation export records its speaker
         map, and synthesis then defaults to the adapted speaker's id (the appended row).

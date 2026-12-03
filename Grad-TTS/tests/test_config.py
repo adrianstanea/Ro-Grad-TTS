@@ -106,19 +106,26 @@ def test_bad_configs_are_refused(override, message):
 
 @pytest.mark.parametrize("name, batch", [("bas_10", 4), ("bas_950", 16), ("sgs_10", 4), ("sgs_950", 16)])
 def test_adaptation_sets(name, batch):
-    cfg = train_engine.load_config(["experiment=round1", f"adapt={name}", "adapt.init_from=/base.pt"])
-    assert cfg.adapt.name == name and cfg.adapt.init_from == "/base.pt"
-    assert cfg.adapt.keep_steps == (120, 400, 1000, 4000) and cfg.engine.max_steps == 4000
+    cfg = train_engine.load_config(["experiment=round1", f"adapt={name}", "engine.init_from=/base.pt"])
+    assert cfg.adapt.name == name and cfg.engine.init_from == "/base.pt"
+    assert cfg.engine.export_steps == (120, 400, 1000, 4000) and cfg.engine.max_steps == 4000
     assert cfg.engine.batch_size == batch
     assert cfg.data.train_manifest.endswith(f"/adapt_{name}.jsonl")
     assert cfg.engine.run_dir == f"/store/runs/gradtts/adapt/round1/{name}/seed-1"
     assert cfg.engine.run_uid == f"gradtts-round1-adapt_{name}-seed1"
     with pytest.raises(MissingMandatoryValue):
         train_engine.load_config(["experiment=round1", f"adapt={name}"])  # init_from is required
-    with pytest.raises(ValidationError, match="keep_steps"):
+    with pytest.raises(ValidationError, match="export_steps"):
         train_engine.load_config(
-            ["experiment=round1", f"adapt={name}", "adapt.init_from=/b.pt", "adapt.keep_steps=[400,120]"]
+            ["experiment=round1", f"adapt={name}", "engine.init_from=/b.pt", "engine.export_steps=[400,120]"]
         )
+
+
+def test_init_from_only_with_an_adaptation_set():
+    with pytest.raises(ValidationError, match=r"engine\.init_from is the adaptation base"):
+        train_engine.load_config(["experiment=round1", "+engine.init_from=/base.pt"])
+    with pytest.raises(ValidationError, match="export_steps"):
+        train_engine.load_config(["experiment=round1", "engine.max_steps=10", "+engine.export_steps=[20]"])
 
 
 def test_experiment_is_mandatory():

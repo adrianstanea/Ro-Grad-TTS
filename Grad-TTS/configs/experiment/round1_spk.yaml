@@ -1,7 +1,7 @@
 # @package _global_
 # R1-spk (ADR 0019 D2, research/collab/orch-a/10): round1 plus speaker ids. n_spks = the 16 SWARA 1.0
 # training speakers; the upstream speaker embedding conditions the encoder input, proj_m, the duration
-# predictor and the decoder. Ids: sorted unique speakers of the training manifest (gradtts_ro/speakers.py).
+# predictor and the decoder. Ids: sorted unique speakers of the training manifest (ro_tts_data.speakers.SpeakerMap).
 arm: round1_spk
 data:
   stress_mode: none

@@ -7,28 +7,32 @@ separately (max norm 1 each, ``clip_groups``). tests/test_porting_gate.py checks
 R1-spk (``n_spks > 1``, ADR 0019 D2): the upstream speaker embedding conditions the encoder, ``proj_m``,
 the duration predictor and the decoder, unchanged. An adaptation appends one embedding row, the mean
 of the base's trained rows, for the adaptation speaker (research/collab/orch-a/10, "Adaptation protocol").
+
+Adaptation bases come through the engine (``EngineConfig.init_from``, M0-M1 item d): ``check_init``
+refuses a base before anything is pinned, ``init_weights`` loads it (strict) into the fresh model.
+``export_state`` is the metadata every export carries (M0-M1 brief, "Export metadata").
 """
 
 import torch
-from ro_tts_train import TrainAdapter
 
-from gradtts_ro.config import TrainConfig
+from gradtts_ro.config import SPEAKER_ARMS, TrainConfig
 from gradtts_ro.model import GradTTS
-from gradtts_ro.speakers import SpeakerMap
 from gradtts_ro.text_processing import symbols
+from ro_tts_data.mel_contract import CONTRACT_V1, MelNormalisation
+from ro_tts_data.speakers import SpeakerMap
+from ro_tts_frontend import FRONTEND_VERSION
+from ro_tts_train import TrainAdapter
+from ro_tts_train.init_from import weights_of
 
-
-def load_weights(path: str) -> dict:
-    """Model weights from an engine/train_round1 checkpoint (``{"model": ...}``) or a bare state dict."""
-    state = torch.load(path, map_location="cpu", weights_only=True)
-    return state.get("model", state)
+FRONTEND_NAME = "ro_tts_frontend"
+MEL_NORMALISATION = MelNormalisation(kind="none")  # Grad-TTS trains on the contract mels as they are
 
 
 class GradTTSAdapter(TrainAdapter):
-    def __init__(self, cfg: TrainConfig, init_from: str | None = None, speakers: SpeakerMap | None = None):
+    def __init__(self, cfg: TrainConfig, speakers: SpeakerMap | None = None):
         if (speakers is None) != (cfg.model.n_spks == 1):
             raise ValueError(f"n_spks={cfg.model.n_spks} needs {'no ' if cfg.model.n_spks == 1 else 'a '}speaker map")
-        self.cfg, self.init_from, self.speakers = cfg, init_from, speakers
+        self.cfg, self.speakers = cfg, speakers
 
     def build_model(self) -> GradTTS:
         c = self.cfg.model
@@ -52,12 +56,34 @@ class GradTTSAdapter(TrainAdapter):
             c.pe_scale,
             n_stress=c.n_stress,
         )
-        if self.init_from:  # adaptation: weights only, fresh optimizer
-            weights = load_weights(self.init_from)
-            if self.speakers is not None and self.speakers.adapt_speaker is not None:
-                weights = self.speakers.with_mean_row(weights)
-            model.load_state_dict(weights)
         return model
+
+    def check_init(self, state: dict) -> None:
+        """Refuse an adaptation base (before the engine pins it): one trained for another arm (when it
+        records its arm), one whose speaker-map presence doesn't fit this arm (a speaker arm needs one,
+        the other arms refuse one), an adaptation (its own map has an adaptation speaker, or it was itself
+        started from init_from), and, for a speaker arm, a base whose speakers differ from this run's map."""
+        arm = self.cfg.arm
+        base_arm = state.get("arm") or (state.get("config") or {}).get("arm")  # pre-M0-M1 kept / M0-M1 export
+        if base_arm is not None and base_arm != arm:
+            raise RuntimeError(f"the init_from base was trained for arm {base_arm}, not {arm}")
+        base_map = SpeakerMap.from_checkpoint(state)
+        if (base_map is not None) != (arm in SPEAKER_ARMS):
+            what = "has a speaker map (a speaker-id base)" if base_map else "has no speaker map"
+            raise RuntimeError(f"the init_from base {what}: not a base for arm {arm}")
+        if base_map is not None and base_map.adapt_speaker is not None:
+            raise RuntimeError(f"the init_from base is an adaptation of {base_map.adapt_speaker!r}, not a base")
+        if (state.get("identity") or {}).get("init_from_sha256") is not None:
+            raise RuntimeError("the init_from base was itself started from init_from (an adaptation), not a base")
+        if base_map is not None and base_map.speakers != self.speakers.speakers:
+            raise RuntimeError("the init_from base's speakers differ from this run's speaker map")
+
+    def init_weights(self, model: GradTTS, state: dict) -> None:
+        """Adaptation: the base weights (strict), plus the mean speaker row for an R1-spk adaptation speaker."""
+        weights = weights_of(state)
+        if self.speakers is not None and self.speakers.adapt_speaker is not None:
+            weights = self.speakers.with_mean_row(weights)
+        model.load_state_dict(weights)
 
     def configure_optimizer(self, model: torch.nn.Module) -> torch.optim.Optimizer:
         return torch.optim.Adam(model.parameters(), lr=self.cfg.optim.lr)
@@ -73,6 +99,17 @@ class GradTTSAdapter(TrainAdapter):
             stress=batch.get("stress"),
         )
         return dur + prior + diff, {"dur": dur, "prior": prior, "diff": diff}
+
+    def export_state(self) -> dict:
+        """Merged into every export: frontend, mel contract and normalisation, ``n_spks``, and for the
+        speaker arms the speaker map (``SpeakerMap.export_state()``, the adaptation's mean row included)."""
+        out = {
+            "frontend": {"name": FRONTEND_NAME, "version": FRONTEND_VERSION, "stress_mode": self.cfg.data.stress_mode},
+            "mel_contract_sha256": CONTRACT_V1.sha256,
+            "mel_normalisation": MEL_NORMALISATION.model_dump(mode="json"),
+            "n_spks": 1,
+        }
+        return out | (self.speakers.export_state() if self.speakers else {})
 
     def state_dict(self) -> dict:
         """The speaker map, in every checkpoint (empty for the arms without speaker ids)."""

@@ -6,20 +6,17 @@
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 # MIT License for more details.
 
-import random
-import numpy as np
-
-import torch
 import json
+import random
 
+import numpy as np
 import soundfile as sf
-
-from utils import parse_filelist, intersperse
+import torch
 from gradtts_ro.model.utils import fix_len_compatibility
-from params import seed as random_seed
-
-from gradtts_ro.text_processing import text_to_phoneme, cleaned_text_to_sequence, symbols
+from gradtts_ro.text_processing import cleaned_text_to_sequence, symbols, text_to_phoneme
 from gradtts_ro.vocoder.meldataset import mel_spectrogram
+from params import seed as random_seed
+from utils import intersperse, parse_filelist
 
 
 def load_audio(filepath):
@@ -35,7 +32,7 @@ class TextMelDataset(torch.utils.data.Dataset):
                  speaker_ids=None):
         # Round 1-3: `.jsonl` manifests (packages/ro_tts_data in the dissertation repo) carry frozen
         # phonemes from the shared frontend; stress_mode is none | factorised | marks.
-        # speaker_ids (R1-spk): speaker -> id (gradtts_ro.speakers.SpeakerMap.index); items then carry 'spk'.
+        # speaker_ids (R1-spk): speaker -> id (ro_tts_data.speakers.SpeakerMap.index); items then carry 'spk'.
         self.manifest = str(filelist_path).endswith('.jsonl')
         if self.manifest:
             with open(filelist_path, encoding='utf-8') as fh:
@@ -113,7 +110,7 @@ class TextMelDataset(torch.utils.data.Dataset):
         return test_batch
 
 
-class TextMelBatchCollate(object):
+class TextMelBatchCollate:
     def __call__(self, batch):
         B = len(batch)
         y_max_length = max([item['y'].shape[-1] for item in batch])
@@ -207,7 +204,7 @@ class TextMelSpeakerDataset(torch.utils.data.Dataset):
         return test_batch
 
 
-class TextMelSpeakerBatchCollate(object):
+class TextMelSpeakerBatchCollate:
     def __call__(self, batch):
         B = len(batch)
         y_max_length = max([item['y'].shape[-1] for item in batch])

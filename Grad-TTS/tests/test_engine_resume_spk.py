@@ -14,7 +14,7 @@ CRITERIA (fixed before the speaker code was run):
   run identity.
 - Mean-row adaptation from the base's final checkpoint: the adapter's model at step 0 has 11 rows,
   rows 0-9 equal the base's bit for bit and row 10 is their mean; every adaptation batch carries id 10;
-  the kept export records the map with the adaptation speaker. A base from another arm is refused in
+  the export records the map with the adaptation speaker. A base from another arm is refused in
   both directions.
 - Overfit: on 4 utterances (one batch of 4, 60 steps, the arm's own lr), the mean total loss and the
   mean prior loss of the last 5 steps are below those of the first 5.
@@ -172,24 +172,32 @@ def test_mean_row_adaptation(manifests, controls, tmp_path):
     base = _final_path(controls[0])
     base_rows = _final(controls[0])["model"]["spk_emb.weight"]
     run_dir = tmp_path / "adapt"
-    args = ("adapt=bas_10", f"adapt.init_from={base}", "adapt.keep_steps=[2]", "engine.max_steps=3",
+    args = ("adapt=bas_10", f"engine.init_from={base}", "engine.export_steps=[2]", "engine.max_steps=3",
             "engine.batch_size=4")  # fmt: skip
     _run(manifests, run_dir, *args)
     assert read_status(run_dir).state == "finished"
-    kept = torch.load(run_dir / "kept" / "step-000000002.pt", weights_only=True)
+    kept = torch.load(run_dir / "exports" / "step-000000002.pt", weights_only=True)
     assert kept["speaker_map"]["adapt_speaker"] is not None
     assert kept["model"]["spk_emb.weight"].shape == (N_TRAIN_SPK + 1, 64)
+    # export metadata (M0-M1, added with Part C): ids -> rows, the mean row included
+    adapt_spk = kept["speaker_map"]["adapt_speaker"]
+    assert kept["n_spks"] == N_TRAIN_SPK + 1 and kept["speaker_ids"][adapt_spk] == N_TRAIN_SPK
+    assert kept["speaker_map_sha256"] == _final(run_dir, step=3)["adapter"]["speaker_map_sha256"]
     # step 0: what the adapter builds from the pinned base, before any optimizer step
     sys.path.insert(0, str(HERE))
     import train_engine
     from gradtts_ro.adapter import GradTTSAdapter
 
     cfg = train_engine.load_config(
-        ["experiment=round1_spk", *args[:2], f"data.manifest_dir={manifests}", f"model.n_spks={N_TRAIN_SPK}"]
-    )
-    speakers = train_engine.speaker_map(cfg, train_engine.pin_base_weights(str(base), tmp_path / "pin", cfg.arm)[2])
+        ["experiment=round1_spk", *args[:2], f"data.manifest_dir={manifests}", f"model.n_spks={N_TRAIN_SPK}",
+         f"engine.run_dir={tmp_path / 'pin'}"]
+    )  # fmt: skip
+    speakers = train_engine.speaker_map(cfg, train_engine.base_speaker_map(cfg))
     assert speakers.n_rows == N_TRAIN_SPK + 1
-    rows = GradTTSAdapter(cfg, init_from=str(base), speakers=speakers).build_model().state_dict()["spk_emb.weight"]
+    adapter = GradTTSAdapter(cfg, speakers=speakers)
+    model = adapter.build_model()
+    adapter.init_weights(model, torch.load(base, weights_only=True))
+    rows = model.state_dict()["spk_emb.weight"]
     assert torch.equal(rows[:N_TRAIN_SPK], base_rows) and torch.equal(rows[N_TRAIN_SPK], base_rows.mean(0))
     # every adaptation batch is conditioned on the appended row
     ds = train_engine.build_dataset(cfg, speakers)
@@ -199,7 +207,7 @@ def test_mean_row_adaptation(manifests, controls, tmp_path):
     assert res.returncode != 0 and "speaker map" in res.stderr
     plain = tmp_path / "plain.pt"
     torch.save({"model": {k: v for k, v in _final(controls[0])["model"].items() if k != "spk_emb.weight"}}, plain)
-    res = _run(manifests, tmp_path / "wrong2", "adapt=bas_10", f"adapt.init_from={plain}", *args[2:], check=False)
+    res = _run(manifests, tmp_path / "wrong2", "adapt=bas_10", f"engine.init_from={plain}", *args[2:], check=False)
     assert res.returncode != 0 and "no speaker map" in res.stderr
 
 

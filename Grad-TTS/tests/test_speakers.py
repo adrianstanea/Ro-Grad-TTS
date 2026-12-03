@@ -15,8 +15,13 @@ CRITERIA (fixed before the speaker code was written):
   base rows 0-15 bit for bit (``torch.equal`` with ``base.mean(0)``).
 - ``init_from`` refuses a base from the wrong arm in both directions (no speaker map for a speaker
   arm; a speaker map for a non-speaker arm).
+
+Part C (M0-M1): the base goes through the engine (``engine.init_from``, pinned by
+``ro_tts_train.init_from.pin_init``), refused by ``GradTTSAdapter.check_init`` and loaded by
+``GradTTSAdapter.init_weights``; the tests that called the removed ``pin_base_weights`` use those now.
 """
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -31,7 +36,9 @@ os.environ.pop("GRADTTS_ARM", None)
 
 import train_engine  # noqa: E402
 from gradtts_ro.adapter import GradTTSAdapter  # noqa: E402
-from gradtts_ro.speakers import SpeakerMap  # noqa: E402
+
+from ro_tts_data.speakers import SpeakerMap  # noqa: E402
+from ro_tts_train.init_from import pin_init  # noqa: E402
 
 SPEAKERS = tuple(f"s{i:02d}" for i in range(16))
 
@@ -119,8 +126,10 @@ def _base_checkpoint(tmp_path):
 
 def test_mean_row_adaptation_init(tmp_path):
     path, base = _base_checkpoint(tmp_path)
-    cfg = train_engine.load_config(["experiment=round1_spk", "adapt=bas_10", f"adapt.init_from={path}"])
-    model = GradTTSAdapter(cfg, init_from=str(path), speakers=smap(adapt="bas")).build_model()
+    cfg = train_engine.load_config(["experiment=round1_spk", "adapt=bas_10", f"engine.init_from={path}"])
+    adapter = GradTTSAdapter(cfg, speakers=smap(adapt="bas"))
+    model = adapter.build_model()
+    adapter.init_weights(model, torch.load(path, weights_only=True))
     state = model.state_dict()
     assert state.keys() == base.keys()
     rows, base_rows = state["spk_emb.weight"], base["spk_emb.weight"]
@@ -142,20 +151,48 @@ def test_resume_refuses_another_map():
     assert plain.state_dict() == {}  # the default arms' checkpoints are unchanged
 
 
+def _adapt_config(tmp_path, base, *extra):
+    return train_engine.load_config(
+        ["experiment=round1_spk", "adapt=bas_10", f"engine.init_from={base}", f"engine.run_dir={tmp_path / 'run'}",
+         *extra]
+    )  # fmt: skip
+
+
 def test_init_from_refuses_the_wrong_arm(tmp_path):
     path, base = _base_checkpoint(tmp_path)
+    state = torch.load(path, weights_only=True)
     with pytest.raises(RuntimeError, match="speaker map"):
-        train_engine.pin_base_weights(str(path), tmp_path / "a", "round1")
+        GradTTSAdapter(train_engine.load_config(["experiment=round1"])).check_init(state)
     plain = tmp_path / "plain.pt"
     torch.save({"model": {k: v for k, v in base.items() if k != "spk_emb.weight"}}, plain)
+    adapter = GradTTSAdapter(_adapt_config(tmp_path, path), speakers=smap(adapt="bas"))
     with pytest.raises(RuntimeError, match="no speaker map"):
-        train_engine.pin_base_weights(str(plain), tmp_path / "b", "round1_spk")
-    local, sha, base_map = train_engine.pin_base_weights(str(path), tmp_path / "c", "round1_spk")
-    assert base_map == smap()
-    assert torch.equal(torch.load(local, weights_only=True)["model"]["spk_emb.weight"], base["spk_emb.weight"])
+        adapter.check_init(torch.load(plain, weights_only=True))
+    with pytest.raises(RuntimeError, match="no speaker map"):
+        train_engine.base_speaker_map(_adapt_config(tmp_path, plain))
+    cfg = _adapt_config(tmp_path, path)
+    assert train_engine.base_speaker_map(cfg) == smap()
+    pinned, _ = pin_init(str(path), tmp_path / "run", fresh=True, check=adapter.check_init)  # what the engine does
+    assert torch.equal(pinned["model"]["spk_emb.weight"], base["spk_emb.weight"])
     # a resume reads the map back from the pinned copy, even after the base is gone
     path.unlink()
-    assert train_engine.pin_base_weights(str(path), tmp_path / "c", "round1_spk") == (local, sha, base_map)
+    assert train_engine.base_speaker_map(cfg) == smap()
+
+
+def test_init_from_refuses_an_adaptation_another_map_or_arm(tmp_path):  # added with Part C (M0-M1)
+    path, _ = _base_checkpoint(tmp_path)
+    state = torch.load(path, weights_only=True)
+    adapter = GradTTSAdapter(_adapt_config(tmp_path, path), speakers=smap(adapt="bas"))
+    adapter.check_init(state)  # the base itself: accepted
+    with pytest.raises(RuntimeError, match="is an adaptation of 'sgs'"):
+        adapter.check_init(state | {"adapter": smap(adapt="sgs").state()})
+    with pytest.raises(RuntimeError, match="itself started from init_from"):
+        adapter.check_init(state | {"identity": {"init_from_sha256": "0" * 64}})
+    with pytest.raises(RuntimeError, match="trained for arm round1_marks, not round1_spk"):
+        adapter.check_init(state | {"config": {"arm": "round1_marks"}})
+    other = GradTTSAdapter(_adapt_config(tmp_path, path), speakers=smap(speakers=(*SPEAKERS[:15], "t15"), adapt="bas"))
+    with pytest.raises(RuntimeError, match="speakers differ"):
+        other.check_init(state)
 
 
 def test_adaptation_may_validate_on_its_own_speaker():  # added after code review (S5c)
@@ -164,12 +201,23 @@ def test_adaptation_may_validate_on_its_own_speaker():  # added after code revie
         smap(val=("bas",))
 
 
-def test_a_refused_adaptation_pins_nothing(tmp_path):  # added after code review (S5c)
+def test_a_refused_adaptation_pins_nothing(tmp_path):  # added after code review (S5c); Part C: engine pinning
     path, _ = _base_checkpoint(tmp_path)
-
-    def refuse(base_map):
-        raise ValueError("adaptation set refused")
-
-    with pytest.raises(ValueError, match="refused"):
-        train_engine.pin_base_weights(str(path), tmp_path / "run", "round1_spk", refuse)
-    assert not (tmp_path / "run" / "init_from.json").exists() and not (tmp_path / "run" / "init_from.pt").exists()
+    # an adaptation set with two speakers is refused by build_engine, before the engine pins the base
+    manifests = tmp_path / "manifests"
+    manifests.mkdir()
+    rows = [
+        {"id": f"{spk}-0", "speaker": spk, "audio": f"/nonexistent/{spk}.wav", "audio_source": "original",
+         "text": "a", "text_seen_in_train": False}
+        for spk in ("bas", "sgs")
+    ]  # fmt: skip
+    (manifests / "adapt_bas_10.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    cfg = _adapt_config(tmp_path, path, f"data.manifest_dir={manifests}", "engine.experiment=null")
+    with pytest.raises(ValueError, match="an adaptation set must hold one speaker"):
+        train_engine.build_engine(cfg)
+    assert not (tmp_path / "run").exists()
+    # a base refused by check_init: the engine's init_from pins nothing
+    plain_arm = GradTTSAdapter(train_engine.load_config(["experiment=round1"]))
+    with pytest.raises(RuntimeError, match="speaker map"):
+        pin_init(str(path), tmp_path / "run2", fresh=True, check=plain_arm.check_init)
+    assert not (tmp_path / "run2" / "init_from.json").exists() and not (tmp_path / "run2" / "init_from.pt").exists()

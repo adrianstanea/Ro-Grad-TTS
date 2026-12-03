@@ -4,9 +4,11 @@ As tests/test_resume.py for the legacy loop: 10 utterances, batch 2 -> 5 batches
 stop after step 3 is mid-epoch and after step 5 the epoch boundary. Two uninterrupted A/A controls
 must match bit for bit; each resumed run must match them bit for bit in every logged quantity and
 in the final weights. Two DataLoader workers exercise prefetching. Also: a changed identity is
-refused (A0), one MLflow run per run directory, adaptation from a base checkpoint with kept steps.
+refused (A0), one MLflow run per run directory, adaptation from a base checkpoint (engine.init_from)
+with weights exported at fixed steps (engine.export_steps).
 """
 
+import hashlib
 import json
 import os
 import subprocess
@@ -95,6 +97,24 @@ def test_aa_controls_match_bitwise(controls):
     assert cfg["arm"] == "round2_s2" and cfg["model"]["n_stress"] == 3 and cfg["engine"]["batch_size"] == 2
 
 
+def test_exports_carry_the_metadata(controls):  # M0-M1 brief, "Export metadata" (added with Part C)
+    from ro_tts_data.mel_contract import CONTRACT_V1
+    from ro_tts_frontend import FRONTEND_VERSION
+
+    a = controls[0]
+    index = json.loads((a / "exports" / "index.json").read_text())
+    assert [e["step"] for e in index["exports"]] == [STEPS]  # no export_steps: the final step only
+    export = torch.load(a / "exports" / index["exports"][0]["file"], weights_only=True)
+    assert export["format"] == "ro_tts.export/1" and export["step"] == STEPS
+    assert export["frontend"] == {"name": "ro_tts_frontend", "version": FRONTEND_VERSION, "stress_mode": "factorised"}
+    assert export["mel_contract_sha256"] == CONTRACT_V1.sha256
+    assert export["mel_normalisation"] == {"kind": "none", "mean": None, "std": None}
+    assert export["n_spks"] == 1 and not {"speaker_map", "speaker_map_sha256", "speaker_ids"} & export.keys()
+    assert export["config"] == json.loads((a / "config.json").read_text())
+    assert "init_from_sha256" not in export["identity"]  # RunIdentity omits its optional fields while unset
+    assert _same_weights(export["model"], _final(a)["model"])
+
+
 @pytest.mark.parametrize("stop_at", [3, 5], ids=["mid-epoch", "epoch-boundary"])
 def test_resume_matches_uninterrupted(manifests, controls, tmp_path, stop_at):
     run_dir = tmp_path / "run"
@@ -159,17 +179,20 @@ def test_adaptation_starts_from_base_weights_and_keeps_steps(manifests, controls
         manifests,
         run_dir,
         "adapt=bas_10",
-        f"adapt.init_from={base}",
-        "adapt.keep_steps=[2,5]",
+        f"engine.init_from={base}",
+        "engine.export_steps=[2,5]",
         "engine.max_steps=5",
         "engine.batch_size=4",
     )
-    kept = sorted(p.name for p in (run_dir / "kept").iterdir())
+    kept = sorted(p.name for p in (run_dir / "exports").glob("step-*.pt"))
     assert kept == ["step-000000002.pt", "step-000000005.pt"]
     final = _final(run_dir, step=5)
     assert final["identity"]["config_sha256"] != _final(controls[0])["identity"]["config_sha256"]
+    # the engine records the base it pinned (M0-M1 item d)
+    assert final["identity"]["init_from_sha256"] == hashlib.sha256(base.read_bytes()).hexdigest()
+    assert (run_dir / "init_from.pt").read_bytes() == base.read_bytes()
     assert torch.equal(
-        torch.load(run_dir / "kept" / kept[1], weights_only=True)["model"]["encoder.emb.weight"],
+        torch.load(run_dir / "exports" / kept[1], weights_only=True)["model"]["encoder.emb.weight"],
         final["model"]["encoder.emb.weight"],
     )
     # fresh optimizer: Adam's step count restarts at 0 (5 steps here), not 8 + 5
@@ -179,16 +202,18 @@ def test_adaptation_starts_from_base_weights_and_keeps_steps(manifests, controls
     import train_engine
 
     cfg = train_engine.load_config(
-        ["experiment=round2_s2", "adapt=bas_10", f"adapt.init_from={base}", f"data.manifest_dir={manifests}"]
+        ["experiment=round2_s2", "adapt=bas_10", f"engine.init_from={base}", f"data.manifest_dir={manifests}"]
     )
     from gradtts_ro.adapter import GradTTSAdapter
 
-    model = GradTTSAdapter(cfg, cfg.adapt.init_from).build_model()
+    adapter = GradTTSAdapter(cfg)
+    model = adapter.build_model()
+    adapter.init_weights(model, torch.load(cfg.engine.init_from, weights_only=True))
     assert _same_weights(model.state_dict(), _final(controls[0])["model"])
     fresh = tmp_path / "fresh"
     _run(manifests, fresh, "engine.max_steps=5", "engine.batch_size=4", "data.train_split=adapt_bas_10")
     assert _rows(fresh)[0]["loss"] != _rows(run_dir)[0]["loss"]
-    assert cfg.engine.batch_size == 4 and cfg.adapt.keep_steps == (120, 400, 1000, 4000)
+    assert cfg.engine.batch_size == 4 and cfg.engine.export_steps == (120, 400, 1000, 4000)
 
 
 def test_adaptation_resumes_after_the_base_is_gone_and_refuses_another_base(manifests, controls, tmp_path):
@@ -204,22 +229,22 @@ def test_adaptation_resumes_after_the_base_is_gone_and_refuses_another_base(mani
     run_dir = tmp_path / "adapt"
     args = (
         "adapt=bas_10",
-        f"adapt.init_from={base}",
-        "adapt.keep_steps=[4]",
+        f"engine.init_from={base}",
+        "engine.export_steps=[4]",
         "engine.max_steps=5",
         "engine.batch_size=4",
     )
     _run(manifests, run_dir, *args, "engine.stop_after_step=2")
     other = tmp_path / "other.pt"
     torch.save({"model": {k: v + 1 for k, v in _final(controls[0])["model"].items()}}, other)
-    res = _run(manifests, run_dir, *args[:1], f"adapt.init_from={other}", *args[2:], check=False)
-    assert res.returncode != 0 and "differs from the base this run started from" in res.stderr
+    res = _run(manifests, run_dir, *args[:1], f"engine.init_from={other}", *args[2:], check=False)
+    assert res.returncode != 0 and "differs from the weights this run started from" in res.stderr
     base.unlink()  # e.g. rotated away by the still-running base run
     second = _run(manifests, run_dir, *args)
     assert "resumed step-000000002.pt at step 2" in second.stdout
     assert read_status(run_dir).state == "finished"
-    assert (run_dir / "kept" / "step-000000004.pt").exists()
+    assert (run_dir / "exports" / "step-000000004.pt").exists()
     wrong_arm = tmp_path / "marks.pt"
     torch.save({"model": _final(controls[0])["model"], "arm": "round1_marks"}, wrong_arm)
-    res = _run(manifests, tmp_path / "adapt2", "adapt=bas_10", f"adapt.init_from={wrong_arm}", *args[2:], check=False)
+    res = _run(manifests, tmp_path / "adapt2", "adapt=bas_10", f"engine.init_from={wrong_arm}", *args[2:], check=False)
     assert res.returncode != 0 and "trained for arm round1_marks, not round2_s2" in res.stderr

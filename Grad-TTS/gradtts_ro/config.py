@@ -93,9 +93,10 @@ class OptimConfig(_Strict):
 
 
 class AdaptConfig(_Strict):
+    """An adaptation set. Its base is ``engine.init_from`` (weights only, the optimizer starts fresh) and
+    its kept weights are ``engine.export_steps`` (run_dir/exports/)."""
+
     name: Name
-    init_from: Name = Field(description="base checkpoint: weights only, the optimizer starts fresh")
-    keep_steps: tuple[PosInt, ...] = Field((), description="steps whose weights are kept in run_dir/kept/")
 
 
 class TrainConfig(_Strict):
@@ -125,10 +126,11 @@ class TrainConfig(_Strict):
             raise ValueError("Grad-TTS trains in fp32 (MAS log-prior and the VP-SDE need it)")
         if set(self.engine.compile_targets) - set(COMPILE_TARGETS):
             raise ValueError(f"compile targets must be among {COMPILE_TARGETS}")
-        if self.adapt is not None:
-            keep = self.adapt.keep_steps
-            if list(keep) != sorted(set(keep)) or (keep and keep[-1] > self.engine.max_steps):
-                raise ValueError(f"adapt.keep_steps must be increasing and <= engine.max_steps: {keep}")
+        if (self.adapt is None) != (self.engine.init_from is None):
+            raise ValueError("engine.init_from is the adaptation base: set exactly when adapt is")
+        steps = self.engine.export_steps
+        if list(steps) != sorted(set(steps)) or (steps and steps[-1] > self.engine.max_steps):
+            raise ValueError(f"engine.export_steps must be increasing and <= engine.max_steps: {steps}")
         return self
 
     def identity_config(self) -> dict:
