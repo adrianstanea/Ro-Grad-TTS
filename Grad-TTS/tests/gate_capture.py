@@ -116,6 +116,9 @@ def main():
         install()
         import train_engine
 
+        if not any(o.startswith("compile=") for o in overrides):
+            # The R3 gate compares eager against the eager reference loop (train.yaml now defaults to inductor).
+            overrides = ["compile=eager", *overrides]
         cfg = train_engine.load_config(
             [
                 f"experiment={args.arm}",

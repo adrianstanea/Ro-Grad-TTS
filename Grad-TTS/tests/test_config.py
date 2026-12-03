@@ -45,7 +45,8 @@ def test_round_arms_match_legacy_params(arm):
     assert d.train_manifest == "/store/manifests/swara1-round1-f30751f/train.jsonl"
     e = cfg.engine
     assert e.max_steps == 500_000 and e.seed == 5 and e.mixed_precision == "no" and e.deterministic
-    assert e.clip_groups == {"encoder": 1.0, "decoder": 1.0} and e.compile_targets == ()
+    assert e.clip_groups == {"encoder": 1.0, "decoder": 1.0}
+    assert e.compile_targets == ("encoder", "decoder.estimator")  # research/30 C4: compiled by default
     assert e.run_dir == f"/store/runs/gradtts/{arm}/seed-5" and e.run_uid == f"gradtts-{arm}-seed5"
     assert e.experiment == f"{arm.split('_')[0]}-gradtts"
 
@@ -53,6 +54,36 @@ def test_round_arms_match_legacy_params(arm):
 def test_compile_group_sets_engine_targets():
     cfg = train_engine.load_config(["experiment=round1", "compile=inductor"])
     assert cfg.engine.compile_targets == ("encoder", "decoder.estimator")
+    assert train_engine.load_config(["experiment=round1", "compile=eager"]).engine.compile_targets == ()
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        "data.sample_rate=24000",
+        "data.n_feats=100",
+        "data.n_fft=2048",
+        "data.hop_length=300",
+        "data.win_length=800",
+        "data.f_min=20",
+        "data.f_max=11025",
+    ],
+)
+def test_mel_contract_drift_is_refused(override):  # research/30 C5
+    from ro_tts_data.mel_contract import CONTRACT_V1
+
+    cfg = train_engine.load_config(["experiment=round1"]).data
+    assert (cfg.sample_rate, cfg.n_feats, cfg.n_fft, cfg.hop_length, cfg.win_length, cfg.f_min, cfg.f_max) == (
+        CONTRACT_V1.sample_rate,
+        CONTRACT_V1.n_mels,
+        CONTRACT_V1.n_fft,
+        CONTRACT_V1.hop_length,
+        CONTRACT_V1.win_length,
+        CONTRACT_V1.fmin,
+        CONTRACT_V1.fmax,
+    )
+    with pytest.raises(ValidationError, match=f"mel contract {CONTRACT_V1.version} needs"):
+        train_engine.load_config(["experiment=round1", override])
 
 
 @pytest.mark.parametrize(

@@ -1,23 +1,19 @@
 import json
-import os
-from pathlib import Path
-from typing import List, Optional, Union
 
 import numpy as np
 import torch
 from scipy.io.wavfile import write as write_wav
 
-from gradtts_ro.text_processing import (
-    create_phonemizer,
-    text_to_phoneme,
-    cleaned_text_to_sequence,
-    intersperse,
-    symbols,
-)
-from gradtts_ro.vocoder import HiFiGAN, AttrDict
 from gradtts_ro.model import GradTTS
 from gradtts_ro.speakers import SpeakerMap
-
+from gradtts_ro.text_processing import (
+    cleaned_text_to_sequence,
+    create_phonemizer,
+    intersperse,
+    symbols,
+    text_to_phoneme,
+)
+from gradtts_ro.vocoder import AttrDict, HiFiGAN
 
 # Default model hyperparameters
 DEFAULT_CONFIG = {
@@ -59,6 +55,17 @@ VARIANT_MAP = {
 
 HF_VOCODER_SUBFOLDER = "models/vocoder"
 HF_VOCODER_FILENAME = "hifigan_univ_v1"
+
+
+def to_int16(audio):
+    """float audio -> int16 PCM: clipped to [-1, 1], then scaled by 32767, so +1.0 can't wrap to -32768."""
+    return (np.clip(audio, -1.0, 1.0) * 32767).astype(np.int16)
+
+
+def load_vocoder_state(path, device="cpu"):
+    """HiFi-GAN generator weights (``{"generator": ...}`` or a bare state dict), loaded weights-only."""
+    state = torch.load(path, map_location=device, weights_only=True)
+    return state.get("generator", state)
 
 
 class GradTTSRomanian:
@@ -219,10 +226,7 @@ class GradTTSRomanian:
         with open(vocoder_config_path) as f:
             h = AttrDict(json.load(f))
         vocoder = HiFiGAN(h)
-        vocoder_state = torch.load(vocoder_path, map_location=device)
-        if "generator" in vocoder_state:
-            vocoder_state = vocoder_state["generator"]
-        vocoder.load_state_dict(vocoder_state)
+        vocoder.load_state_dict(load_vocoder_state(vocoder_path, device))
         vocoder = vocoder.to(device).eval()
         vocoder.remove_weight_norm()
 
@@ -290,9 +294,9 @@ class GradTTSRomanian:
                 spk=spk,
                 length_scale=length_scale,
             )
-            audio = self.vocoder(y_dec).cpu().squeeze().clamp(-1, 1).numpy()
+            audio = self.vocoder(y_dec).cpu().squeeze().numpy()
 
-        return (audio * 32768).astype(np.int16)
+        return to_int16(audio)
 
     @property
     def sample_rate(self):

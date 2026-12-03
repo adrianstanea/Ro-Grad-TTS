@@ -3,6 +3,8 @@
     python scripts/resume_check.py --out /store/runs/smoke-x/resume --rows 160 --steps 30 \
         --stop 15 --stop 20 [hydra overrides, e.g. compile=inductor]
 
+Without a ``compile=`` override it runs eager, as before (train.yaml now defaults to inductor).
+
 Builds a train manifest from the first ``--rows`` rows of the Round 1 train split, runs two
 uninterrupted A/A controls, then one run per ``--stop`` step that stops there and resumes. With
 batch 16 and 160 rows an epoch is 10 batches, so 15 is mid-epoch and 20 an epoch boundary.
@@ -92,6 +94,8 @@ def main():
     ap.add_argument("--stop", type=int, action="append", default=[])
     ap.add_argument("--per-speaker", type=int, default=0)
     args, overrides = ap.parse_known_args()
+    if not any(o.startswith("compile=") for o in overrides):
+        overrides = ["compile=eager", *overrides]  # the default this check was written with
     if args.out.exists() and any(args.out.iterdir()):
         sys.exit(f"{args.out} is not empty; old runs would be resumed instead of rerun")
     manifests = args.out / "manifests"

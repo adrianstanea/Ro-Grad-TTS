@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 import torch
+
 from ro_tts_train import read_status
 
 HERE = Path(__file__).resolve().parents[1]
@@ -49,6 +50,7 @@ def _run(manifests, run_dir, *overrides, env_extra=None, check=True):
         "engine.num_workers=2",
         f"engine.run_dir={run_dir}",
         "engine.deterministic=false",
+        "compile=eager",  # the eager default these gates were fixed on (train.yaml now: inductor)
         *overrides,
     ]
     res = subprocess.run(cmd, cwd=HERE, env=env, capture_output=True, text=True, timeout=1800)

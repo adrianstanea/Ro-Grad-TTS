@@ -8,7 +8,9 @@ annotations``: Pydantic resolves the annotations at class creation.
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+
+from ro_tts_data.mel_contract import CONTRACT_V1
 from ro_tts_train import EngineConfig
 
 PosInt = Annotated[int, Field(ge=1)]
@@ -26,6 +28,19 @@ SPEAKER_ARMS = frozenset({"round1_spk"})  # the arms that condition on speaker i
 COMPILE_TARGETS = ("encoder", "decoder.estimator")
 
 
+def _contract(field: str) -> AfterValidator:
+    """The value must equal ``CONTRACT_V1.<field>`` (research/30 C5): every export claims
+    ``mel_contract_sha256 = CONTRACT_V1.sha256``, so the mels it was trained on must follow that contract."""
+    expected = getattr(CONTRACT_V1, field)
+
+    def check(value: int) -> int:
+        if value != expected:
+            raise ValueError(f"mel contract {CONTRACT_V1.version} needs {field}={expected}, got {value}")
+        return value
+
+    return AfterValidator(check)
+
+
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -36,13 +51,14 @@ class DataConfig(_Strict):
     val_split: Name = Field(description="speaker arms: every speaker of <manifest_dir>/<val_split>.jsonl is in the map")
     stress_mode: Literal["none", "marks", "factorised"]
     add_blank: bool
-    n_feats: PosInt
-    n_fft: PosInt
-    sample_rate: PosInt
-    hop_length: PosInt
-    win_length: PosInt
-    f_min: NonNegInt
-    f_max: PosInt
+    # the mel/audio settings are fixed by the shared mel contract (ro_tts_data.mel_contract.CONTRACT_V1)
+    n_feats: Annotated[PosInt, _contract("n_mels")]
+    n_fft: Annotated[PosInt, _contract("n_fft")]
+    sample_rate: Annotated[PosInt, _contract("sample_rate")]
+    hop_length: Annotated[PosInt, _contract("hop_length")]
+    win_length: Annotated[PosInt, _contract("win_length")]
+    f_min: Annotated[NonNegInt, _contract("fmin")]
+    f_max: Annotated[PosInt, _contract("fmax")]
 
     @property
     def train_manifest(self) -> str:

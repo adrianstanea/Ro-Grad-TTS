@@ -1,12 +1,14 @@
-# Grad-TTS on the shared engine: python train_engine.py experiment=<arm> seed=<N> [compile=inductor] [adapt=<set>]
+# Grad-TTS on the shared engine: python train_engine.py experiment=<arm> seed=<N> [adapt=<set>]
 # experiment is mandatory, so an adaptation can't silently fall back to the round1 arm.
+# compile defaults to inductor: Grad-TTS trains fp32 + torch.compile in every round (READINESS R4,
+# research/30 C4); compile=eager only where a test or the porting gate says so explicitly.
 # Validated after composition by gradtts_ro.config.TrainConfig (unknown keys are refused).
 defaults:
   - _self_
   - data: swara_round1
   - model: gradtts
   - experiment: ???  # round1 | round1_marks | round2_s2 | round1_spk, always explicit
-  - compile: eager
+  - compile: inductor  # research/30 C4: a bare experiment=<arm> trains compiled
   - adapt: null
   - override hydra/job_logging: disabled
   - override hydra/hydra_logging: disabled

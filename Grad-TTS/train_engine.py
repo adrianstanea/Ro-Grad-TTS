@@ -1,7 +1,7 @@
 """Grad-TTS training on the shared accelerate engine (ro_tts_train.Engine; ADR 0017, ADR 0013).
 
-    python train_engine.py experiment=round1 seed=1                  # round1 | round1_marks | round2_s2 | round1_spk
-    python train_engine.py experiment=round1 seed=1 compile=inductor # torch.compile encoder + estimator
+    python train_engine.py experiment=round1 seed=1               # round1 | round1_marks | round2_s2 | round1_spk
+    python train_engine.py experiment=round1 seed=1 compile=eager # no torch.compile (tests, porting gate)
     python train_engine.py experiment=round1 adapt=bas_10 adapt.init_from=/store/runs/.../step-*.pt
 
 Hydra composes configs/train.yaml, then gradtts_ro.config.TrainConfig validates the resolved tree
@@ -23,6 +23,7 @@ from pathlib import Path
 import hydra
 import torch
 from omegaconf import DictConfig, OmegaConf
+
 from ro_tts_train import Engine, run_identity
 from ro_tts_train.checkpoint import _publish_bytes, atomic_write_text
 from ro_tts_train.identity import file_sha256
