@@ -16,6 +16,7 @@ from gradtts_ro.text_processing import (
 )
 from gradtts_ro.vocoder import HiFiGAN, AttrDict
 from gradtts_ro.model import GradTTS
+from gradtts_ro.speakers import SpeakerMap
 
 
 # Default model hyperparameters
@@ -186,9 +187,10 @@ class GradTTSRomanian:
         state = torch.load(model_path, map_location=device, weights_only=True)
         weights = state.get("model", state)
         n_spks = weights["spk_emb.weight"].shape[0] if "spk_emb.weight" in weights else 1
+        speakers = SpeakerMap.from_checkpoint(state)
         default_speaker = None
-        if state.get("speaker_map", {}).get("adapt_speaker") is not None:
-            default_speaker = len(state["speaker_map"]["speakers"])
+        if speakers is not None and speakers.adapt_speaker is not None:
+            default_speaker = speakers.index[speakers.adapt_speaker]  # the appended mean row
         config = dict(config, n_spks=n_spks, default_speaker=default_speaker)
         # Build Grad-TTS generator
         n_vocab = len(symbols) + 1 if config.get("add_blank", True) else len(symbols)
@@ -270,8 +272,11 @@ class GradTTSRomanian:
 
         if speaker_id is None:
             speaker_id = self.config.get("default_speaker")
-        if (speaker_id is None) != (self.config["n_spks"] == 1):
-            raise ValueError(f"this model has {self.config['n_spks']} speaker rows; got speaker_id={speaker_id}")
+        n_spks = self.config["n_spks"]
+        if n_spks == 1 and speaker_id is not None:
+            raise ValueError(f"this model has no speaker input; got speaker_id={speaker_id}")
+        if n_spks > 1 and not (speaker_id is not None and 0 <= speaker_id < n_spks):
+            raise ValueError(f"this model has {n_spks} speaker rows; got speaker_id={speaker_id}")
         spk = None
         if speaker_id is not None:
             spk = torch.LongTensor([speaker_id]).to(self.device)

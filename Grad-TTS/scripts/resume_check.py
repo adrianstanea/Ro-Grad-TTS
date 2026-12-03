@@ -104,7 +104,10 @@ def main():
                 if seen[spk] < args.per_speaker:
                     seen[spk] += 1
                     lines.append(line)
-            args.rows = len(lines)
+            if set(seen.values()) != {args.per_speaker}:
+                sys.exit(f"{SRC}: a speaker has fewer than {args.per_speaker} rows")
+            args.rows = args.per_speaker * len(seen)
+            print(f"[resume_check] {len(seen)} speakers x {args.per_speaker} rows", file=sys.stderr)
         else:
             lines = list(itertools.islice(fh, args.rows))
     if len(lines) != args.rows:

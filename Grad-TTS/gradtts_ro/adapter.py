@@ -24,14 +24,6 @@ def load_weights(path: str) -> dict:
     return state.get("model", state)
 
 
-def with_mean_row(weights: dict, speakers: SpeakerMap) -> dict:
-    """The base weights with the adaptation speaker's row appended: the mean of the trained rows."""
-    rows = weights["spk_emb.weight"]
-    if rows.shape[0] != len(speakers.speakers):
-        raise ValueError(f"base speaker embedding has {rows.shape[0]} rows, its map {len(speakers.speakers)}")
-    return weights | {"spk_emb.weight": torch.cat([rows, rows.mean(0, keepdim=True)])}
-
-
 class GradTTSAdapter(TrainAdapter):
     def __init__(self, cfg: TrainConfig, init_from: str | None = None, speakers: SpeakerMap | None = None):
         if (speakers is None) != (cfg.model.n_spks == 1):
@@ -63,7 +55,7 @@ class GradTTSAdapter(TrainAdapter):
         if self.init_from:  # adaptation: weights only, fresh optimizer
             weights = load_weights(self.init_from)
             if self.speakers is not None and self.speakers.adapt_speaker is not None:
-                weights = with_mean_row(weights, self.speakers)
+                weights = self.speakers.with_mean_row(weights)
             model.load_state_dict(weights)
         return model
 

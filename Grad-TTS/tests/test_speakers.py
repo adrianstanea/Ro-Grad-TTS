@@ -156,3 +156,20 @@ def test_init_from_refuses_the_wrong_arm(tmp_path):
     # a resume reads the map back from the pinned copy, even after the base is gone
     path.unlink()
     assert train_engine.pin_base_weights(str(path), tmp_path / "c", "round1_spk") == (local, sha, base_map)
+
+
+def test_adaptation_may_validate_on_its_own_speaker():  # added after code review (S5c)
+    assert smap(val=(*SPEAKERS, "bas"), adapt="bas").index["bas"] == 16
+    with pytest.raises(ValidationError, match="not in the speaker map"):
+        smap(val=("bas",))
+
+
+def test_a_refused_adaptation_pins_nothing(tmp_path):  # added after code review (S5c)
+    path, _ = _base_checkpoint(tmp_path)
+
+    def refuse(base_map):
+        raise ValueError("adaptation set refused")
+
+    with pytest.raises(ValueError, match="refused"):
+        train_engine.pin_base_weights(str(path), tmp_path / "run", "round1_spk", refuse)
+    assert not (tmp_path / "run" / "init_from.json").exists() and not (tmp_path / "run" / "init_from.pt").exists()

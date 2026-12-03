@@ -16,6 +16,8 @@ import io
 import json
 import os
 import sys
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import hydra
@@ -72,35 +74,34 @@ def _to_bytes(obj) -> bytes:
     return buf.getvalue()
 
 
-def base_speaker_map(state: dict) -> SpeakerMap | None:
-    """The speaker map recorded in a base: an engine checkpoint (adapter state) or a kept export."""
-    found = state.get("speaker_map") or state.get("adapter", {}).get("speaker_map")
-    return SpeakerMap.model_validate(found) if found else None
-
-
-def pin_base_weights(init_from: str, run_dir: Path, arm: str) -> tuple[str, str, SpeakerMap | None]:
+def pin_base_weights(
+    init_from: str, run_dir: Path, arm: str, check: Callable[[SpeakerMap | None], object] = lambda base_map: None
+) -> tuple[str, str, SpeakerMap | None]:
     """Copy the base weights into run_dir/init_from.pt on the first start, so an adaptation can
     resume after the base checkpoint rotated away. Returns (local copy, source sha256, the base's
     speaker map); refuses a different base, or a base trained for another arm (when the file records
     it, and always by the speaker map: a speaker arm needs one, the other arms refuse one). The source,
-    its sha256 and the map are kept in run_dir/init_from.json, so a resume doesn't reload the weights."""
+    its sha256 and the map are kept in run_dir/init_from.json, so a resume doesn't reload the weights.
+    ``check(base_map)`` runs before anything is written, so a run refused by it leaves no pinned base."""
     local, meta_path = run_dir / "init_from.pt", run_dir / "init_from.json"
     if meta_path.exists():
         meta = json.loads(meta_path.read_text())
         if Path(init_from).exists() and file_sha256(init_from) != meta["source_sha256"]:
             raise RuntimeError(f"{init_from} differs from the base this run started from ({meta['source']})")
-        base_map = meta.get("speaker_map")
-        return str(local), meta["source_sha256"], SpeakerMap.model_validate(base_map) if base_map else None
+        base_map = SpeakerMap.model_validate(meta["speaker_map"]) if meta.get("speaker_map") else None
+        check(base_map)
+        return str(local), meta["source_sha256"], base_map
     data = Path(init_from).read_bytes()
     state = torch.load(io.BytesIO(data), map_location="cpu", weights_only=True)
     if state.get("arm", arm) != arm:
         raise RuntimeError(f"{init_from} was trained for arm {state['arm']}, not {arm}")
-    base_map = base_speaker_map(state)
+    base_map = SpeakerMap.from_checkpoint(state)
     if (base_map is not None) != (arm in SPEAKER_ARMS):
         what = "has a speaker map (a speaker-id base)" if base_map else "has no speaker map"
         raise RuntimeError(f"{init_from} {what}: not a base for arm {arm}")
     if base_map is not None and base_map.adapt_speaker is not None:
         raise RuntimeError(f"{init_from} is an adaptation of {base_map.adapt_speaker!r}, not a base")
+    check(base_map)
     meta = {"source": str(init_from), "source_sha256": hashlib.sha256(data).hexdigest()}
     if base_map is not None:
         meta["speaker_map"] = base_map.model_dump(mode="json")
@@ -161,8 +162,9 @@ def build_engine(cfg: TrainConfig) -> GradTTSEngine:
     d = cfg.data
     run_dir = Path(cfg.engine.run_dir)
     init_from, base_sha, base_map = None, None, None
-    if cfg.adapt:
-        init_from, base_sha, base_map = pin_base_weights(cfg.adapt.init_from, run_dir, cfg.arm)
+    if cfg.adapt:  # the adaptation set and validation speakers are checked before the base is pinned
+        check = partial(speaker_map, cfg)
+        init_from, base_sha, base_map = pin_base_weights(cfg.adapt.init_from, run_dir, cfg.arm, check)
     speakers = speaker_map(cfg, base_map)
     dataset = build_dataset(cfg, speakers)
     # a resume loads its weights from the checkpoint, so the base is only loaded on a fresh run
