@@ -158,9 +158,23 @@ def build_engine(cfg: TrainConfig) -> Engine:
     )
 
 
+# Process exit code per Engine.fit() result: the queue records exit 0 as done and starts --after stages, so a
+# capped ("budget") or SIGTERM-stopped ("stopped") run must not exit 0 (research/30 audit CR3). status.json and
+# segments.json keep the details; a resumable stop is not a failure, it just isn't "done".
+EXIT_CODES = {"finished": 0, "budget": 3, "stopped": 4}
+
+
+def exit_code(result: str) -> int:
+    """0 for a finished run, 3 for a GPU-budget stop, 4 for a signal or stop_after_step stop."""
+    return EXIT_CODES[result]
+
+
 @hydra.main(version_base="1.3", config_path="configs", config_name="train")
 def main(cfg: DictConfig) -> None:
-    build_engine(validate(cfg)).fit()
+    engine = build_engine(validate(cfg))
+    result = engine.fit()
+    print(f"[train_engine] {result} at step {engine.step}")
+    sys.exit(exit_code(result))
 
 
 if __name__ == "__main__":
