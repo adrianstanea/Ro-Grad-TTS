@@ -284,6 +284,7 @@ def test_s2_adaptation_refuses_a_checkpoint_base(manifests, controls, tmp_path):
     man = json.loads((controls[0] / "checkpoints" / "manifest.json").read_text())
     ckpt = controls[0] / "checkpoints" / man["generations"][-1]["file"]
     run_dir = tmp_path / "adapt"
-    res = _run(manifests, run_dir, "adapt=bas_10", f"engine.init_from={ckpt}", "engine.max_steps=2", check=False)
+    steps = ("engine.export_steps=[2]", "engine.max_steps=2")  # the adaptation sets export at 120+ steps
+    res = _run(manifests, run_dir, "adapt=bas_10", f"engine.init_from={ckpt}", *steps, check=False)
     assert res.returncode != 0 and "can't prove which stress labeller" in res.stderr
     assert not (run_dir / "init_from.pt").exists()
