@@ -18,8 +18,10 @@ import train_engine  # noqa: E402
 from gradtts_ro.config import ARMS  # noqa: E402
 
 
-# A4 and A15 (research/26): round2_s2 must name its A4′ stress-label sidecar (tests/test_s2_labels.py has the rules)
-S2_LABELS = {"round2_s2": ["data.stress_labels={sidecar:'/store/stress/labels.jsonl',sha256:'" + "0" * 64 + "'}"]}
+# A4 and A15 (research/26): round2_s2 and round2_s5 must name their A4′ stress-label sidecar (tests/test_s2_labels.py
+# and tests/test_s5.py have the rules)
+_SIDECAR = "data.stress_labels={sidecar:'/store/stress/labels.jsonl',sha256:'" + "0" * 64 + "'}"
+S2_LABELS = {"round2_s2": [_SIDECAR], "round2_s5": [_SIDECAR]}
 
 
 @pytest.mark.parametrize("arm", list(ARMS))

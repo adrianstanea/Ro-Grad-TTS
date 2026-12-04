@@ -47,6 +47,16 @@ CRITERIA (fixed before the backend was first run):
   the arm's own ``n_spks`` (16, no override), so each export carries ``n_spks`` 16, the 16 ``speaker_ids`` and the
   speaker map, and the A4′ export also its ``frontend.stress_labeller``; ``check_backend`` passes on both with a
   speaker, and the S2 synthesis tests name a speaker.
+- S5 gate P5 (research/35 §2, docs/collab/contract/S5-G1-brief.md "Additions" 1; added with contract/s5): a tiny
+  ``round2_s5`` export trained on a synthetic A4′ sidecar records ``model.dp_stress`` in its config and the
+  labeller in its frontend; ``check_backend`` passes (``check_stress=False``: a 2-step export's stress weights are
+  too small to move a duration across a frame, so the mel check is made below with set weights). For the labeller's
+  ids and for oracle overrides, the encoder is called with no encoder stress and the duration predictor gets
+  exactly ``encode``'s ids; with the DP's stress weights set nonzero, moving the oracle stress changes the mel, and
+  with them zero it changes nothing, bit for bit (stress has no other path). The text path equals the training
+  dataset's (tokens R1-spk's, ids the sidecar's). Refused: the export without a labeller, an S5 item without one
+  stress id per token, an S5 config without stress ids (stress_mode none) or without ``dp_stress``. R1-spk exports
+  are unaffected: tests/test_s5_unchanged.py pins an R1-spk export's weights and mel to the launch pin's.
 """
 
 import json
@@ -66,6 +76,7 @@ sys.path.insert(0, str(HERE))
 import train_engine  # noqa: E402
 from gradtts_ro.adapter import GradTTSAdapter  # noqa: E402
 from gradtts_ro.backend import GradTTSBackend, speaker_row  # noqa: E402
+from gradtts_ro.text_processing import symbols  # noqa: E402
 from ro_tts_frontend.oracle import StressOverrideRefused  # noqa: E402
 from ro_tts_infer.backend import ItemRefused, item_seed  # noqa: E402
 from ro_tts_infer.contracts import (  # noqa: E402
@@ -88,7 +99,7 @@ TINY = (
     "model.dec_dim=16", "model.spk_emb_dim=16",
 )  # fmt: skip
 N_SPK = 4  # round1_spk's tiny exports; round2_s2 uses its own n_spks (16): one row of every validation speaker
-SPEAKER_ARMS = ("round1_spk", "round2_s2")
+SPEAKER_ARMS = ("round1_spk", "round2_s2", "round2_s5")
 SAMPLING = SamplingSpec(seed=7, nfe=4, temperature=1.0)
 
 
@@ -168,7 +179,8 @@ LEGACY_S2 = ("+data.stress_labels_source=espeak_legacy", "engine.experiment=null
 
 
 def train_rows(arm: str) -> list[dict]:
-    """4 real round1 rows; a speaker arm: one row of each of its n_spks speakers (round1_spk N_SPK, round2_s2 16)."""
+    """4 real round1 rows; a speaker arm: one row of each of its n_spks speakers (round1_spk N_SPK; round2_s2 and
+    round2_s5 16, the arm's own)."""
     rows = _val_rows()
     if arm not in SPEAKER_ARMS:
         return rows[:4]
@@ -182,7 +194,7 @@ def train_rows(arm: str) -> list[dict]:
 
 def make_export(root: Path, arm: str, *extra: str) -> Path:
     """A genuine ro_tts.export/1 file: train_engine.py, tiny dims, 2 steps on real round1 rows (``train_rows``), CPU."""
-    if arm == "round2_s2" and not extra:
+    if arm in ("round2_s2", "round2_s5") and not extra:
         extra = LEGACY_S2
     rows = train_rows(arm)
     manifests = root / "manifests"
@@ -656,3 +668,140 @@ def test_a_pre_a15_s2_export_is_refused(a4, tmp_path):
     old = _patched(a4["export"], tmp_path / "old.pt", config=cfg)
     with pytest.raises(ValueError, match=r"needs \(stress_mode, n_stress\) = \('factorised', 4\)"):
         GradTTSBackend(stress_labeller=_labeller(a4["lex"])).load(old, device="cpu", dtype="float32")
+
+
+# --- S5: stress ids into the duration predictor only (gate P5) -------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def s5(tmp_path_factory):
+    """A round2_s5 export trained on a synthetic A4 sidecar over its training rows (and the oracle text)."""
+    from ro_tts_frontend.testing import first_vowel_rolex, write_test_sidecar
+
+    root = tmp_path_factory.mktemp("round2_s5")
+    rows = train_rows("round2_s5")
+    lex = first_vowel_rolex([r["text"] for r in rows] + [JOACA], root / "rolex.txt")
+    sidecar = root / "labels.jsonl"
+    sha = write_test_sidecar(rows, sidecar, lex)
+    path = make_export(root, "round2_s5", f"data.stress_labels={{sidecar:'{sidecar}',sha256:'{sha}'}}")
+    return {"export": path, "lex": lex, "rows": rows, "sidecar": sidecar, "sha": sha,
+            "manifest": root / "manifests" / "train.jsonl"}  # fmt: skip
+
+
+def _s5_backend(s5) -> GradTTSBackend:
+    b = GradTTSBackend(stress_labeller=_labeller(s5["lex"]))
+    b.load(s5["export"], device="cpu", dtype="float32")
+    return b
+
+
+def _spy_encoder(b) -> list:
+    """Record every (encoder stress, duration-predictor stress) the model's text encoder is called with."""
+    calls, forward = [], b.model.encoder.forward
+
+    def spy(x, x_lengths, spk=None, stress=None, dp_stress=None):
+        calls.append((stress, None if dp_stress is None else dp_stress.tolist()))
+        return forward(x, x_lengths, spk, stress, dp_stress)
+
+    b.model.encoder.forward = spy
+    return calls
+
+
+@needs_manifest
+def test_s5_export_records_dp_stress_and_the_labeller(s5):
+    from ro_tts_frontend.s2_labels import StressLabelStore
+
+    raw = torch.load(s5["export"], weights_only=True)
+    assert raw["config"]["arm"] == "round2_s5" and raw["config"]["model"]["dp_stress"] == {"n": 3, "dim": 64}
+    assert raw["config"]["model"]["n_stress"] == 0 and raw["frontend"]["stress_mode"] == "factorised"
+    assert raw["frontend"]["stress_labeller"] == StressLabelStore.load(s5["sidecar"], s5["sha"]).export_state()
+    weights = raw["model"]
+    assert weights["encoder.dp_stress_emb.weight"].shape == (3, 64)
+    assert weights["encoder.proj_w.conv_1_extra"].any()  # trained 2 steps: no longer zero
+    assert not any(k.startswith("encoder.stress_emb") for k in weights)
+    summary = check_backend(lambda: GradTTSBackend(stress_labeller=_labeller(s5["lex"])), s5["export"])
+    assert summary["items"] == 3 and summary["speaker"] is not None
+
+
+@needs_manifest
+def test_s5_ids_go_to_the_duration_predictor_only(s5):
+    from ro_tts_frontend import normalize
+    from ro_tts_frontend.s2_labels import encode_labelled
+
+    b = _s5_backend(s5)
+    calls = _spy_encoder(b)
+    code = sorted(b.export.speaker_ids)[0]
+    first, second = (StressTarget("joacă", JOA_CA, 1),), (StressTarget("joacă", JOA_CA, 2),)
+    for override in (None, first, second):
+        item = SynthItem("s", JOACA, speaker=code, stress_override=override)
+        (out,) = b.synthesise([item], SAMPLING)
+        assert out.failure is None
+        tokens, stress = b.encode(JOACA, override)
+        assert calls.pop() == (None, [stress])  # no encoder stress; the DP gets encode's ids
+    assert calls == []
+    labels = b.stress_labeller.labels(JOACA)  # the full-pipeline source: the A4 labeller's ids
+    phonemes = b._phonemizer([normalize(JOACA)])[0]
+    enc = encode_labelled(JOACA, phonemes, labels, add_blank=b.cfg.data.add_blank, blank_id=len(symbols))
+    assert b.encode(JOACA) == (enc.tokens, enc.stress) and any(enc.stress)
+    assert b.encode(JOACA, second)[1] != b.encode(JOACA, first)[1]  # the oracle moves the ids
+
+
+@needs_manifest
+def test_s5_moving_the_stress_changes_the_mel_only_through_the_duration_predictor(s5):
+    b = _s5_backend(s5)
+    code = sorted(b.export.speaker_ids)[0]
+    items = [SynthItem("s", JOACA, speaker=code, stress_override=(StressTarget("joacă", JOA_CA, k),)) for k in (1, 2)]
+    extra = b.model.encoder.proj_w.conv_1_extra
+    with torch.no_grad():
+        extra.copy_(torch.randn(extra.shape, generator=torch.Generator().manual_seed(0)))
+    a, c = (next(b.synthesise([it], SAMPLING)).mel for it in items)
+    assert a.shape != c.shape or not np.array_equal(a, c)
+    with torch.no_grad():
+        extra.zero_()
+    a, c = (next(b.synthesise([it], SAMPLING)).mel for it in items)
+    assert np.array_equal(a, c)  # without the DP's stress weights, stress has no path to the output
+
+
+@needs_manifest
+def test_s5_text_path_matches_the_training_dataset(s5):
+    from data import TextMelDataset
+    from ro_tts_frontend.s2_labels import StressLabelStore
+
+    b = _s5_backend(s5)
+    store = StressLabelStore.load(s5["sidecar"], s5["sha"])
+    man = s5["manifest"]
+    ds = TextMelDataset(man, None, b.cfg.data.add_blank, stress_mode="factorised", stress_labels=store)
+    plain = TextMelDataset(man, None, b.cfg.data.add_blank, stress_mode="none")  # R1-spk's token stream
+    for row in s5["rows"]:
+        x, _, s = ds.get_pair(row)
+        px, _, _ = plain.get_pair(row)
+        assert b.encode(row["text"]) == (x.tolist(), s.tolist()) and x.tolist() == px.tolist(), row["id"]
+
+
+@needs_manifest
+def test_s5_refusals(s5, tmp_path, monkeypatch):
+    path = s5["export"]
+    with pytest.raises(ValueError, match="StressLabeller"):
+        GradTTSBackend().load(path, device="cpu", dtype="float32")
+    raw = torch.load(path, weights_only=True)
+    cfg, fe = raw["config"], raw["frontend"]
+    no_ids = _patched(
+        path, tmp_path / "none.pt", frontend=fe | {"stress_mode": "none"},
+        config=cfg | {"data": cfg["data"] | {"stress_mode": "none"}},
+    )  # fmt: skip
+    with pytest.raises(ValueError, match=r"needs \(stress_mode, n_stress\)"):
+        GradTTSBackend(stress_labeller=_labeller(s5["lex"])).load(no_ids, device="cpu", dtype="float32")
+    dropped = _patched(path, tmp_path / "nodp.pt", config=cfg | {"model": {k: v for k, v in cfg["model"].items() if k != "dp_stress"}})
+    with pytest.raises(ValueError, match="needs model.dp_stress"):
+        GradTTSBackend(stress_labeller=_labeller(s5["lex"])).load(dropped, device="cpu", dtype="float32")
+
+    b = _s5_backend(s5)
+    code = sorted(b.export.speaker_ids)[0]
+    item = SynthItem("s", JOACA, speaker=code)
+    monkeypatch.setattr(b, "encode", lambda text, stress_override=None: (GradTTSBackend.encode(b, text)[0], []))
+    with pytest.raises(ValueError, match="needs one stress id per token") as refused:
+        list(b.synthesise([item], SAMPLING))
+    assert not isinstance(refused.value, ItemRefused)
+    tokens, stress = GradTTSBackend.encode(b, JOACA)
+    with pytest.raises(ValueError, match="needs per-token stress ids"):  # the model itself refuses no ids
+        b.model(torch.tensor([tokens]), torch.tensor([len(tokens)]), n_timesteps=2, spk=torch.tensor([0]),
+                generator=torch.Generator().manual_seed(1))  # fmt: skip
