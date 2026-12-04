@@ -23,10 +23,11 @@ Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 ARMS = {
     "round1": ("none", 0),
     "round1_marks": ("marks", 0),
-    "round2_s2": ("factorised", 3),
+    "round2_s2": ("factorised", 3),  # S2 = R1-spk plus factorised stress ids (research/26 §3.1)
     "round1_spk": ("none", 0),  # R1-spk (ADR 0019 D2): round1 plus speaker ids, research/collab/orch-a/10
 }
-SPEAKER_ARMS = frozenset({"round1_spk"})  # the arms that condition on speaker ids (n_spks > 1)
+# The arms that condition on speaker ids (n_spks > 1): R1-spk and S2, whose H2.1 control is R1-spk (research/26 §3.1).
+SPEAKER_ARMS = frozenset({"round1_spk", "round2_s2"})
 COMPILE_TARGETS = ("encoder", "decoder.estimator")
 
 

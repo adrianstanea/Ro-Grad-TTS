@@ -22,6 +22,17 @@ On CPU this runs for every Round arm. On the GPU (deterministic mode, fp32) the 
 runs when CUDA is present (``RO_TTS_GATE_GPU=1``). Negative controls prove the comparison can fail:
 a 10% learning-rate change, and the production engine against the reference without the injected
 reseed, must both be detected.
+
+Speaker arms (added with contract/exit-codes, research/26 §3.1): S2 (round2_s2) is R1-spk plus factorised
+stress ids, so it now has the 16-speaker embedding of round1_spk. The reference loop has no speaker input
+(``GradTTS(..., n_spks=1, spk_emb_dim=None, ...)``, no ``speaker_ids``, no ``spk`` in its step; params.py has
+no speaker setting), so it can't run round2_s2 (or round1_spk, never in this gate before) as it is. For the speaker
+arms the unchanged reference runs with the speaker map injected by tests/gate_capture.py (``install_speakers``:
+the training manifest's map, the upstream speaker embedding, the dataset's ids, each batch's ``spk`` passed to
+``compute_loss``), and the batch record includes ``spk``. The criterion is the same (bitwise, both comparisons).
+Here the manifest is the first 10 validation rows (3 speakers), so ``n_spks = 3``. A further negative control
+proves the speaker ids reach the comparison: the reference with every utterance given the next speaker's id
+must differ from step 1 on.
 """
 
 import os
@@ -36,7 +47,7 @@ HERE = Path(__file__).resolve().parents[1]
 VAL = Path(os.environ.get("ROUND1_MANIFEST", "/store/manifests/swara1-round1-f30751f/val.jsonl"))
 pytestmark = pytest.mark.skipif(not VAL.exists(), reason="round1 manifest not mounted")
 STEPS = 3
-ARMS = ["round1", "round1_marks", "round2_s2"]
+ARMS = ["round1", "round1_marks", "round2_s2", "round1_spk"]  # the last two: speaker map injected (see above)
 GPU = os.environ.get("RO_TTS_GATE_GPU") == "1"
 
 
@@ -77,6 +88,8 @@ def capture(path, arm, manifests, tmp_path, *extra):
     assert res.returncode == 0, res.stdout[-2000:] + res.stderr[-4000:]
     rec = torch.load(out, weights_only=True)
     assert rec["device"] == ("cuda" if GPU else "cpu")
+    spk = [b[5] for b in rec["batch"]]  # the speaker ids reached compute_loss exactly for the speaker arms
+    assert all((s is not None) == (arm in ("round2_s2", "round1_spk")) for s in spk), arm
     return rec
 
 
@@ -142,3 +155,7 @@ def test_negative_controls_are_detected(manifests, tmp_path):
     assert "param record 1 tensor 0" in d
     reseeded = capture("engine", "round2_s2", manifests, tmp_path, "engine.reseed_every_step=true")
     assert "loss step 1" in differences(ref, reseeded)
+    shifted = capture("reference", "round2_s2", manifests, tmp_path, "--shift-speakers")
+    d = differences(ref, shifted)  # ref equals the engine (test above), so this is what the gate would see
+    assert "batch record 1 tensor 5" in d and "loss step 1" in d, d  # same weights and data, other speaker ids
+    assert not any(x.startswith("init") for x in d), d

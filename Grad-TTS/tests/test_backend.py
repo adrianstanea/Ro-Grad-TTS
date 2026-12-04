@@ -40,6 +40,11 @@ CRITERIA (fixed before the backend was first run):
   matching labeller, ``encode(text)`` gives exactly the tokens and stress ids the training dataset builds from
   the sidecar for the training rows (tokens equal to espeak-ng's path, stress ids following the labels), an
   oracle override still moves the target word's stress, and ``check_backend(..., check_stress=True)`` passes.
+- S2 is a speaker arm (research/26 §3.1: R1-spk plus stress ids; changed with contract/exit-codes, these exports
+  were single-speaker before): both ``round2_s2`` exports train on one row of each of the 16 validation speakers at
+  the arm's own ``n_spks`` (16, no override), so each export carries ``n_spks`` 16, the 16 ``speaker_ids`` and the
+  speaker map, and the A4 export also its ``frontend.stress_labeller``; ``check_backend`` passes on both with a
+  speaker, and the S2 synthesis tests name a speaker.
 """
 
 import json
@@ -80,7 +85,8 @@ TINY = (
     "model.n_enc_channels=32", "model.filter_channels=64", "model.filter_channels_dp=32", "model.n_enc_layers=1",
     "model.dec_dim=16", "model.spk_emb_dim=16",
 )  # fmt: skip
-N_SPK = 4
+N_SPK = 4  # round1_spk's tiny exports; round2_s2 uses its own n_spks (16): one row of every validation speaker
+SPEAKER_ARMS = ("round1_spk", "round2_s2")
 SAMPLING = SamplingSpec(seed=7, nfe=4, temperature=1.0)
 
 
@@ -159,18 +165,24 @@ def _val_rows():
 LEGACY_S2 = ("+data.stress_labels_source=espeak_legacy", "engine.experiment=null")
 
 
+def train_rows(arm: str) -> list[dict]:
+    """4 real round1 rows; a speaker arm: one row of each of its n_spks speakers (round1_spk N_SPK, round2_s2 16)."""
+    rows = _val_rows()
+    if arm not in SPEAKER_ARMS:
+        return rows[:4]
+    by_spk = defaultdict(list)
+    for r in rows:
+        by_spk[r["speaker"]].append(r)
+    n = N_SPK if arm == "round1_spk" else 16
+    assert len(by_spk) >= n
+    return [by_spk[s][0] for s in sorted(by_spk)[:n]]
+
+
 def make_export(root: Path, arm: str, *extra: str) -> Path:
-    """A genuine ro_tts.export/1 file: train_engine.py, tiny dims, 2 steps on 4 real round1 rows, CPU."""
+    """A genuine ro_tts.export/1 file: train_engine.py, tiny dims, 2 steps on real round1 rows (``train_rows``), CPU."""
     if arm == "round2_s2" and not extra:
         extra = LEGACY_S2
-    rows = _val_rows()
-    if arm == "round1_spk":  # one row from each of N_SPK speakers, so the map has N_SPK ids
-        by_spk = defaultdict(list)
-        for r in rows:
-            by_spk[r["speaker"]].append(r)
-        rows = [by_spk[s][0] for s in sorted(by_spk)[:N_SPK]]
-    else:
-        rows = rows[:4]
+    rows = train_rows(arm)
     manifests = root / "manifests"
     manifests.mkdir(parents=True)
     _write(manifests / "train.jsonl", rows)
@@ -210,7 +222,11 @@ def exports(tmp_path_factory):
 def test_check_backend(exports, arm):
     summary = check_backend(lambda: backend(arm), exports[arm], check_stress=True)
     assert summary["items"] == 3 and all(n > 0 for n in summary["frames"].values())
-    assert (summary["speaker"] is None) == (arm != "round1_spk")
+    assert (summary["speaker"] is None) == (arm not in SPEAKER_ARMS)
+    exp = torch.load(exports[arm], weights_only=True)
+    assert exp["n_spks"] == {"round1_spk": N_SPK, "round2_s2": 16}.get(arm, 1)
+    if arm in SPEAKER_ARMS:  # ids 0..n-1 of the sorted training speakers
+        assert list(exp["speaker_ids"].values()) == list(range(exp["n_spks"])) == sorted(exp["speaker_ids"].values())
 
 
 @needs_manifest
@@ -340,9 +356,10 @@ def test_none_export_refuses_any_stress_override(exports, arm):
 def test_stress_override_path(exports, arm):
     b = backend(arm)
     b.load(exports[arm], device="cpu", dtype="float32")
-    plain = SynthItem("s", JOACA)
-    same = SynthItem("s", JOACA, stress_override=(StressTarget("joacă", JOA_CA, 1),))  # espeak-ng's own stress
-    moved = SynthItem("s", JOACA, stress_override=(StressTarget("joacă", JOA_CA, 2),))
+    spk = {"speaker": sorted(b.export.speaker_ids)[0]} if b.export.n_spks > 1 else {}  # S2 is a speaker arm
+    plain = SynthItem("s", JOACA, **spk)
+    same = SynthItem("s", JOACA, stress_override=(StressTarget("joacă", JOA_CA, 1),), **spk)  # espeak-ng's stress
+    moved = SynthItem("s", JOACA, stress_override=(StressTarget("joacă", JOA_CA, 2),), **spk)
     (a,), (b_same,), (c,) = (list(b.synthesise([it], SAMPLING)) for it in (plain, same, moved))
     assert np.array_equal(a.mel, b_same.mel)
     assert a.mel.shape != c.mel.shape or not np.array_equal(a.mel, c.mel)
@@ -353,13 +370,13 @@ def test_stress_override_path(exports, arm):
     else:  # marks: only the ˈ tokens move
         assert moved_tokens != tokens and len(moved_tokens) == len(tokens) and moved_stress == stress
     # a bad override refuses that item only: the items before it are yielded, then ItemRefused
-    bad = SynthItem("t", JOACA, stress_override=(StressTarget("joacă", ("jo", "a", "că"), 2),))
+    bad = SynthItem("t", JOACA, stress_override=(StressTarget("joacă", ("jo", "a", "că"), 2),), **spk)
     outputs = b.synthesise([plain, bad, moved], SAMPLING)
     assert np.array_equal(next(outputs).mel, a.mel)
     with pytest.raises(ItemRefused, match="one nucleus") as refused:
         next(outputs)
     assert isinstance(refused.value.__cause__, StressOverrideRefused)
-    missing = SynthItem("t", JOACA, stress_override=(StressTarget("joc", ("joc",), 1),))
+    missing = SynthItem("t", JOACA, stress_override=(StressTarget("joc", ("joc",), 1),), **spk)
     with pytest.raises(ItemRefused, match="not in the text"):
         list(b.synthesise([missing], SAMPLING))
     with pytest.raises(StressOverrideRefused, match="not in the text"):  # encode itself raises the oracle's type
@@ -506,7 +523,7 @@ def a4(tmp_path_factory):
     from ro_tts_frontend.testing import first_vowel_rolex, write_test_sidecar
 
     root = tmp_path_factory.mktemp("round2_s2_a4")
-    rows = _val_rows()[:4]
+    rows = train_rows("round2_s2")  # one row of each of the 16 speakers: n_spks 16, the arm's own
     lex = first_vowel_rolex([r["text"] for r in rows] + [JOACA], root / "rolex.txt")
     sidecar = root / "labels.jsonl"
     sha = write_test_sidecar(rows, sidecar, lex)
@@ -532,6 +549,11 @@ def test_a4_export_records_the_labeller(a4):
     assert meta["id"] == LABELLER_ID and meta["sha256"] == a4["sha"]
     assert raw["config"]["data"]["stress_labels"] == {"sidecar": str(a4["sidecar"]), "sha256": a4["sha"]}
     assert "stress_labels_source" not in raw["config"]["data"]
+    # research/26 §3.1: the S2 export is a 16-speaker R1-spk export plus the stress table and the labeller
+    speakers = sorted({r["speaker"] for r in a4["rows"]})
+    assert raw["n_spks"] == 16 == raw["config"]["model"]["n_spks"] and raw["speaker_map"]["adapt_speaker"] is None
+    assert raw["speaker_ids"] == {s: i for i, s in enumerate(speakers)}
+    assert raw["model"]["spk_emb.weight"].shape[0] == 16 and raw["model"]["encoder.stress_emb.weight"].shape[0] == 3
 
 
 @needs_manifest
@@ -597,5 +619,5 @@ def test_a4_oracle_override_and_conformance(a4):
     assert first == (tokens, stress)
     assert second[0] == tokens and second[1] != stress  # the oracle wins on its target word
     summary = check_backend(lambda: GradTTSBackend(stress_labeller=_labeller(a4["lex"])), a4["export"], check_stress=True)
-    assert summary["items"] == 3
+    assert summary["items"] == 3 and summary["speaker"] is not None  # a speaker-id export (research/26 §3.1)
 

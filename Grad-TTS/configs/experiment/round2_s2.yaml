@@ -1,7 +1,14 @@
 # @package _global_
-# Round 2 S2: factorised stress, zero-initialised stress embedding. The stress ids come from the A4 labeller
-# sidecar (research/26 A4, ADR 0021 item 5), which every run must name:
+# Round 2 S2 (research/26 §3.1, H2.1 treatment): R1-spk plus factorised stress ids. Everything round1_spk sets
+# (n_spks = the 16 training speakers, the frozen SpeakerMap of the training manifest, the speaker embedding, the
+# mean-row adaptation) is inherited from experiment/round1_spk; this file adds only the zero-initialised stress
+# embedding (stress_mode factorised, n_stress 3), the arm name and the round2 MLflow experiment. The stress ids
+# come from the A4 labeller sidecar (research/26 A4, ADR 0021 item 5), which every run must name:
 #   data.stress_labels={sidecar:'<path>',sha256:'<hex>'}
+defaults:
+  - round1_spk
+  - _self_
+
 arm: round2_s2
 data:
   stress_mode: factorised

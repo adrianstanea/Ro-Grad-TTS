@@ -20,6 +20,10 @@ CRITERIA (fixed before the label path was written):
   labeller (an engine checkpoint, not an export) or an adapter without the loaded sidecar. A labelled base adapted
   with its own sidecar, and a hatch base adapted through the hatch, are accepted.
 
+S2 is a speaker arm (research/26 §3.1: R1-spk plus stress ids; contract/exit-codes): its adapters take a 16-speaker
+map (``BASE_MAP``; an adaptation ``ADAPT_MAP``, the base's map plus ``bas``), and every S2 base carries that map, so
+the labeller checks are reached after the speaker-map checks.
+
 The tests run anywhere the fork's tests run: synthetic manifest rows with hand-written espeak-style phonemes,
 tiny wav files, a synthetic RoLEX and tagger (``ro_tts_frontend.testing``). The real-row end-to-end checks
 (engine run, export, backend) are in tests/test_backend.py and tests/test_engine_resume.py.
@@ -45,6 +49,7 @@ from gradtts_ro.adapter import GradTTSAdapter  # noqa: E402
 from gradtts_ro.config import ESPEAK_LEGACY  # noqa: E402
 from gradtts_ro.text_processing import symbols  # noqa: E402
 
+from ro_tts_data.speakers import SpeakerMap  # noqa: E402
 from ro_tts_frontend import encode  # noqa: E402
 from ro_tts_frontend.s2_labels import StressLabelsError, StressLabelStore  # noqa: E402
 from ro_tts_frontend.stress_labels import LABELLER_ID, label_stress, project_stress  # noqa: E402
@@ -54,6 +59,9 @@ SHA = "ab" * 32
 LABELS = f"data.stress_labels={{sidecar:'/store/stress/labels.jsonl',sha256:'{SHA}'}}"
 HATCH = f"+data.stress_labels_source={ESPEAK_LEGACY}"
 UNTRACKED = "engine.experiment=null"
+_SPEAKERS = tuple(f"s{i:02d}" for i in range(16))
+BASE_MAP = SpeakerMap.build(_SPEAKERS, n_spks=16)  # an S2 base's map (round2_s2: n_spks 16)
+ADAPT_MAP = SpeakerMap.build(_SPEAKERS, n_spks=16, adapt_speaker="bas")  # its adaptation to bas (the rows' speaker)
 ROWS = [
     {"id": "u1", "speaker": "bas", "text": "Tata fabrică mobilă.", "phonemes": "tˈata fabrˈikə mobˈilə."},
     {"id": "u2", "speaker": "bas", "text": "Copiii văd case.", "phonemes": "kopˈiji vˈəd kˈase."},
@@ -227,7 +235,7 @@ def test_dataset_refuses_labels_on_a_mode_without_stress_ids(s2_data):
 def test_export_state_records_the_labeller(s2_data):
     cfg = _cfg(s2_data, s2_data["labels"])
     store = train_engine.stress_label_store(cfg)
-    fe = GradTTSAdapter(cfg, stress_labels=store).export_state()["frontend"]
+    fe = GradTTSAdapter(cfg, BASE_MAP, stress_labels=store).export_state()["frontend"]
     assert fe["stress_labeller"] == {
         "id": LABELLER_ID,
         "sha256": s2_data["sha"],
@@ -235,10 +243,11 @@ def test_export_state_records_the_labeller(s2_data):
     }
     assert fe["stress_mode"] == "factorised"
     with pytest.raises(RuntimeError, match="stress-label sidecar"):
-        GradTTSAdapter(cfg).export_state()
+        GradTTSAdapter(cfg, BASE_MAP).export_state()
     with pytest.raises(ValueError, match=r"not the one data.stress_labels names"):
-        GradTTSAdapter(_cfg(s2_data, HATCH, UNTRACKED), stress_labels=store)
-    assert "stress_labeller" not in GradTTSAdapter(_cfg(s2_data, HATCH, UNTRACKED)).export_state()["frontend"]
+        GradTTSAdapter(_cfg(s2_data, HATCH, UNTRACKED), BASE_MAP, stress_labels=store)
+    hatch = GradTTSAdapter(_cfg(s2_data, HATCH, UNTRACKED), BASE_MAP).export_state()
+    assert "stress_labeller" not in hatch["frontend"] and hatch["n_spks"] == 16
     assert "stress_labeller" not in GradTTSAdapter(load("experiment=round1")).export_state()["frontend"]
 
 
@@ -258,7 +267,8 @@ def bases(s2_data, tmp_path):
     adapt = ("adapt=bas_10", f"engine.init_from={tmp_path / 'base.pt'}")
 
     def export(cfg, labels=None):
-        return GradTTSAdapter(cfg, stress_labels=labels).export_state() | {"config": {"arm": "round2_s2"}, "model": {}}
+        state = GradTTSAdapter(cfg, BASE_MAP, stress_labels=labels).export_state()
+        return state | {"config": {"arm": "round2_s2"}, "model": {}}
 
     return {
         "store": store,
@@ -268,18 +278,27 @@ def bases(s2_data, tmp_path):
         "other": export(_cfg(s2_data, other_labels), other),
         "other_store": other,
         "hatch": export(_cfg(s2_data, HATCH, UNTRACKED)),
-        "checkpoint": {"model": {}, "adapter": {}, "identity": {}, "engine": {}},
+        "checkpoint": {"model": {}, "adapter": BASE_MAP.state(), "identity": {}, "engine": {}},
     }
 
 
+def _labelled(bases, loaded=True):
+    """An S2 adaptation on A4 labels (the base's map plus bas), with the loaded sidecar unless ``loaded=False``."""
+    return GradTTSAdapter(bases["labelled_cfg"], ADAPT_MAP, stress_labels=bases["store"] if loaded else None)
+
+
+def _hatch(bases):
+    return GradTTSAdapter(bases["hatch_cfg"], ADAPT_MAP)
+
+
 def test_check_init_accepts_a_base_with_this_runs_labeller(bases):
-    GradTTSAdapter(bases["labelled_cfg"], stress_labels=bases["store"]).check_init(bases["labelled"])
-    GradTTSAdapter(bases["hatch_cfg"]).check_init(bases["hatch"])  # hatch base, hatch adaptation (tests only)
-    GradTTSAdapter(bases["hatch_cfg"]).check_init(bases["checkpoint"])  # no sidecar: weights shapes decide
+    _labelled(bases).check_init(bases["labelled"])
+    _hatch(bases).check_init(bases["hatch"])  # hatch base, hatch adaptation (tests only)
+    _hatch(bases).check_init(bases["checkpoint"])  # no sidecar: weights shapes decide
 
 
 def test_check_init_refuses_a_labelled_base_with_another_sidecar(bases):
-    adapter = GradTTSAdapter(bases["labelled_cfg"], stress_labels=bases["store"])
+    adapter = _labelled(bases)
     with pytest.raises(StressLabelsError, match=f"sidecar sha256 {bases['other_store'].sha256}"):
         adapter.check_init(bases["other"])
     forged = bases["labelled"] | {
@@ -295,19 +314,19 @@ def test_check_init_refuses_a_labelled_base_with_another_sidecar(bases):
 
 def test_check_init_refuses_an_espeak_base_for_a_labelled_adaptation(bases):
     with pytest.raises(StressLabelsError, match="was not trained on A4 stress labels"):
-        GradTTSAdapter(bases["labelled_cfg"], stress_labels=bases["store"]).check_init(bases["hatch"])
+        _labelled(bases).check_init(bases["hatch"])
 
 
 def test_check_init_refuses_a_labelled_base_through_the_hatch(bases):
     with pytest.raises(StressLabelsError, match=r"was trained on A4 stress labels.*no data.stress_labels"):
-        GradTTSAdapter(bases["hatch_cfg"]).check_init(bases["labelled"])
+        _hatch(bases).check_init(bases["labelled"])
 
 
 def test_check_init_refuses_a_checkpoint_base_for_a_labelled_adaptation(bases):
     with pytest.raises(StressLabelsError, match=r"records no frontend.*can't prove which stress labeller"):
-        GradTTSAdapter(bases["labelled_cfg"], stress_labels=bases["store"]).check_init(bases["checkpoint"])
+        _labelled(bases).check_init(bases["checkpoint"])
 
 
 def test_check_init_of_a_labelled_adaptation_needs_the_loaded_sidecar(bases):
     with pytest.raises(StressLabelsError, match="needs this run's loaded stress-label sidecar"):
-        GradTTSAdapter(bases["labelled_cfg"]).check_init(bases["labelled"])
+        _labelled(bases, loaded=False).check_init(bases["labelled"])

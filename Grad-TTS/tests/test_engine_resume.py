@@ -7,6 +7,11 @@ in the final weights. Two DataLoader workers exercise prefetching. Also: a chang
 refused (A0), one MLflow run per run directory, adaptation from a base checkpoint (engine.init_from)
 with weights exported at fixed steps (engine.export_steps). The S2 arm trains on A4 labels (research/26 A4): a
 synthetic sidecar (``ro_tts_frontend.testing``) labels the 10 utterances.
+
+S2 is R1-spk plus stress ids (research/26 §3.1; changed with contract/exit-codes, these runs were single-speaker
+before): the 10 utterances hold 3 speakers, so ``model.n_spks=3`` and the training manifest is also the validation
+set; the adaptation set is 4 utterances of a further speaker (the mean row, the base's map), which the sidecar
+labels too. The exports carry the speaker map.
 """
 
 import hashlib
@@ -25,17 +30,23 @@ HERE = Path(__file__).resolve().parents[1]
 VAL = Path(os.environ.get("ROUND1_MANIFEST", "/store/manifests/swara1-round1-f30751f/val.jsonl"))
 pytestmark = pytest.mark.skipif(not VAL.exists(), reason="round1 manifest not mounted")
 STEPS = 8
+N_SPK = 3  # speakers of the first 10 validation rows (bea, cau, dcs); asserted by the manifests fixture
 
 
 @pytest.fixture(scope="module")
 def manifests(tmp_path_factory):
     d = tmp_path_factory.mktemp("manifests")
-    rows = VAL.read_text(encoding="utf-8").splitlines()[:10]
-    for name in ("train.jsonl", "adapt_bas_10.jsonl"):
-        (d / name).write_text("\n".join(rows) + "\n", encoding="utf-8")
+    lines = [line for line in VAL.read_text(encoding="utf-8").splitlines() if line.strip()]
+    rows = lines[:10]
+    train_speakers = {json.loads(r)["speaker"] for r in rows}
+    assert len(train_speakers) == N_SPK
+    other = next(json.loads(r)["speaker"] for r in lines if json.loads(r)["speaker"] not in train_speakers)
+    adapt = [r for r in lines if json.loads(r)["speaker"] == other][:4]  # one speaker outside the base map
+    (d / "train.jsonl").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    (d / "adapt_bas_10.jsonl").write_text("\n".join(adapt) + "\n", encoding="utf-8")
     from ro_tts_frontend.testing import first_vowel_rolex, write_test_sidecar
 
-    parsed = [json.loads(r) for r in rows]
+    parsed = [json.loads(r) for r in rows + adapt]
     write_test_sidecar(parsed, d / "stress_labels.jsonl", first_vowel_rolex([r["text"] for r in parsed], d / "rolex"))
     return d
 
@@ -65,11 +76,15 @@ def _run(manifests, run_dir, *overrides, env_extra=None, check=True):
         "engine.deterministic=false",
         "compile=eager",  # the eager default these gates were fixed on (train.yaml now: inductor)
         _labels(manifests),
+        f"model.n_spks={N_SPK}",
+        "data.val_split=train",
         *overrides,
     ]
     res = subprocess.run(cmd, cwd=HERE, env=env, capture_output=True, text=True, timeout=1800)
     if check:
-        assert res.returncode == 0, res.stdout[-2000:] + res.stderr[-4000:]
+        # research/30 CR3 (exit-codes pin): a stop_after_step stop exits 4 ("stopped"), a finished run 0
+        stopped = any(o.startswith("engine.stop_after_step=") and o != "engine.stop_after_step=0" for o in overrides)
+        assert res.returncode == (4 if stopped else 0), res.stdout[-2000:] + res.stderr[-4000:]
     return res
 
 
@@ -114,6 +129,7 @@ def test_aa_controls_match_bitwise(controls):
     assert read_status(a).state == "finished"
     cfg = json.loads((a / "config.json").read_text())
     assert cfg["arm"] == "round2_s2" and cfg["model"]["n_stress"] == 3 and cfg["engine"]["batch_size"] == 2
+    assert cfg["model"]["n_spks"] == N_SPK and len(cfg["speaker_map"]["speakers"]) == N_SPK
 
 
 def _sha(path):
@@ -139,7 +155,9 @@ def test_exports_carry_the_metadata(manifests, controls):  # M0-M1 brief, "Expor
     }
     assert export["mel_contract_sha256"] == CONTRACT_V1.sha256
     assert export["mel_normalisation"] == {"kind": "none", "mean": None, "std": None}
-    assert export["n_spks"] == 1 and not {"speaker_map", "speaker_map_sha256", "speaker_ids"} & export.keys()
+    # S2 is a speaker arm (research/26 §3.1): the map of the 3 training speakers, ids 0-2, no adaptation speaker
+    assert export["n_spks"] == N_SPK and sorted(export["speaker_ids"].values()) == list(range(N_SPK))
+    assert export["speaker_map"]["adapt_speaker"] is None and export["model"]["spk_emb.weight"].shape == (N_SPK, 64)
     assert export["config"] == json.loads((a / "config.json").read_text())
     assert "init_from_sha256" not in export["identity"]  # RunIdentity omits its optional fields while unset
     assert _same_weights(export["model"], _final(a)["model"])
@@ -234,17 +252,30 @@ def test_adaptation_starts_from_base_weights_and_keeps_steps(manifests, controls
             f"engine.init_from={base}",
             f"data.manifest_dir={manifests}",
             _labels(manifests),
+            f"model.n_spks={N_SPK}",
+            "data.val_split=train",
+            f"engine.run_dir={tmp_path / 'pin'}",
         ]
     )
     from gradtts_ro.adapter import GradTTSAdapter
 
-    adapter = GradTTSAdapter(cfg)
+    # an S2 adaptation is an R1-spk adaptation (research/26 §3.1): the base's map plus the adaptation speaker
+    speakers = train_engine.speaker_map(cfg, train_engine.base_speaker_map(cfg))
+    assert speakers.speakers == tuple(sorted(_final(controls[0])["adapter"]["speaker_map"]["speakers"]))
+    assert speakers.adapt_speaker is not None and speakers.n_rows == N_SPK + 1
+    assert final["adapter"]["speaker_map"]["adapt_speaker"] == speakers.adapt_speaker
+    adapter = GradTTSAdapter(cfg, speakers=speakers)
     model = adapter.build_model()
     adapter.init_weights(model, torch.load(cfg.engine.init_from, weights_only=True))
-    assert _same_weights(model.state_dict(), _final(controls[0])["model"])
-    fresh = tmp_path / "fresh"
-    _run(manifests, fresh, "engine.max_steps=5", "engine.batch_size=4", "data.train_split=adapt_bas_10")
-    assert _rows(fresh)[0]["loss"] != _rows(run_dir)[0]["loss"]
+    got, want = model.state_dict(), _final(controls[0])["model"]
+    rows = got.pop("spk_emb.weight")
+    base_rows = want.pop("spk_emb.weight")
+    assert torch.equal(rows[:N_SPK], base_rows) and torch.equal(rows[N_SPK], base_rows.mean(0))  # the mean row
+    assert _same_weights(got, want)  # every other tensor, the stress table included
+    ds = train_engine.build_dataset(cfg, speakers)
+    assert {int(ds[i]["spk"]) for i in range(len(ds))} == {N_SPK}  # every adaptation utterance gets the mean row
+    fresh = GradTTSAdapter(cfg, speakers=speakers).build_model().state_dict()  # a random init is not the base
+    assert not torch.equal(fresh["encoder.emb.weight"], got["encoder.emb.weight"])
     assert cfg.engine.batch_size == 4 and cfg.engine.export_steps == (120, 400, 1000, 4000)
 
 
@@ -273,7 +304,9 @@ def test_adaptation_resumes_after_the_base_is_gone_and_refuses_another_base(mani
     assert read_status(run_dir).state == "finished"
     assert (run_dir / "exports" / "step-000000004.pt").exists()
     wrong_arm = tmp_path / "marks.pt"
-    torch.save({"model": _final(controls[0])["model"], "arm": "round1_marks"}, wrong_arm)
+    # with the S2 base's speaker map (S2 is a speaker arm), so the arm check is what refuses it
+    torch.save({"model": _final(controls[0])["model"], "arm": "round1_marks", "adapter": _final(controls[0])["adapter"]},
+               wrong_arm)  # fmt: skip
     res = _run(manifests, tmp_path / "adapt2", "adapt=bas_10", f"engine.init_from={wrong_arm}", *args[2:], check=False)
     assert res.returncode != 0 and "trained for arm round1_marks, not round2_s2" in res.stderr
 

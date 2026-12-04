@@ -17,8 +17,9 @@ The engine (M0-M1) does the run plumbing: the resolved config (``resolved_config
 ``engine.export_steps`` and the final step (run_dir/exports/), and the adaptation base
 (``engine.init_from``: pinned at run_dir/init_from.pt, refused by ``GradTTSAdapter.check_init``,
 loaded by ``GradTTSAdapter.init_weights``; its sha256 is the identity's ``init_from_sha256``).
-S2 (round2_s2, research/26 A4): ``data.stress_labels={sidecar:'<path>',sha256:'<hex>'}`` names the A4 labeller
-sidecar; the dataset reads it once (sha256 checked) and takes each utterance's stress ids from its labels.
+S2 (round2_s2 = R1-spk plus stress ids, research/26 §3.1; A4): the speaker map as for round1_spk, and
+``data.stress_labels={sidecar:'<path>',sha256:'<hex>'}`` names the A4 labeller sidecar; the dataset reads it
+once (sha256 checked) and takes each utterance's stress ids from its labels.
 This replaces params.py/GRADTTS_ARM and train_round1.py for the Round arms; train_round1.py is kept
 only as the reference of the porting gate (tests/test_porting_gate.py).
 """

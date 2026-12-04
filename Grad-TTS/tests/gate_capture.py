@@ -16,6 +16,16 @@ class level, so neither path is edited for the gate:
 ``--reseed`` (reference only) reseeds Python/NumPy/torch from (seed, step) at the start of each
 step, exactly as the engine does with ``reseed_every_step=True``, so the production engine setting
 can be compared with the reference step function.
+
+Speaker arms (round1_spk, and round2_s2 = R1-spk plus stress ids, research/26 §3.1): ``train_round1.py`` has no
+speaker input (it builds ``GradTTS(..., n_spks=1, spk_emb_dim=None, ...)``, its dataset gets no ``speaker_ids``,
+its step calls ``compute_loss`` without ``spk``, and ``params.py`` has no speaker setting), so it can't run them as
+it is. The reference then runs unchanged with the speaker map injected at the class level, like ``--reseed``
+(``install_speakers``): the map of the training manifest (``SpeakerMap.build``, sorted unique speakers), the
+upstream speaker embedding (``n_spks`` = the map's rows, ``spk_emb_dim`` from configs/model/gradtts.yaml), the
+dataset's ``speaker_ids``, and each batch's ``spk`` handed to ``compute_loss``. The stress setup is the legacy
+arm's (``REFERENCE_ARM``). The engine side gets ``model.n_spks`` = the map's speakers and validates on the
+training manifest. ``--shift-speakers`` (reference, negative control) feeds each utterance the next speaker's id.
 """
 
 import argparse
@@ -29,6 +39,9 @@ HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 
 REC = {"init": None, "batch": [], "loss": [], "pre_clip": [], "norm": [], "post_clip": [], "param": []}
+SPEAKER_ARMS = ("round1_spk", "round2_s2")  # gradtts_ro.config.SPEAKER_ARMS (not imported by the reference run)
+REFERENCE_ARM = {"round1_spk": "round1"}  # the legacy GRADTTS_ARM with the same stress setup (params._ARMS)
+SPK = {"last": None, "shift": None}  # the reference's current batch speaker ids (install_speakers)
 
 
 def _cpu(t):
@@ -42,6 +55,11 @@ def install(reseed_seed=None):
     calls = [0]
 
     def compute_loss(self, x, x_lengths, y, y_lengths, spk=None, out_size=None, stress=None):
+        if SPK["shift"] is not None:  # reference with injected speakers: train_round1.py passes no spk
+            assert spk is None
+            spk = SPK["last"].to(x.device)
+            if SPK["shift"]:
+                spk = (spk + 1) % self.n_spks
         if REC["init"] is None:
             REC["init"] = {k: _cpu(v) for k, v in self.state_dict().items()}
         if reseed_seed is not None:
@@ -49,7 +67,7 @@ def install(reseed_seed=None):
 
             _reseed(reseed_seed, calls[0])
         calls[0] += 1
-        REC["batch"].append([_cpu(t) for t in (x, x_lengths, y, y_lengths, stress)])
+        REC["batch"].append([_cpu(t) for t in (x, x_lengths, y, y_lengths, stress, spk)])
         out = orig_loss(self, x, x_lengths, y, y_lengths, spk=spk, out_size=out_size, stress=stress)
         REC["loss"].append(torch.stack([_cpu(o) for o in out]))
         return out
@@ -73,6 +91,41 @@ def install(reseed_seed=None):
     torch.optim.Adam.step = step
 
 
+def manifest_speaker_map(manifests):
+    from ro_tts_data.speakers import SpeakerMap, manifest_speakers
+
+    speakers = manifest_speakers(f"{manifests}/train.jsonl")
+    return SpeakerMap.build(speakers, n_spks=len(set(speakers)), val_speakers=speakers)
+
+
+def install_speakers(manifests, shift=False):
+    """Reference only: give the unchanged ``train_round1.py`` the speaker input it lacks (see the module docstring)."""
+    import data
+    from omegaconf import OmegaConf
+
+    from gradtts_ro.model import GradTTS
+
+    smap = manifest_speaker_map(manifests)
+    spk_emb_dim = OmegaConf.load(HERE / "configs" / "model" / "gradtts.yaml").spk_emb_dim
+    orig_model, orig_ds, orig_collate = GradTTS.__init__, data.TextMelDataset.__init__, data.TextMelBatchCollate.__call__
+
+    def model_init(self, n_vocab, n_spks, emb_dim, *args, **kwargs):
+        assert (n_spks, emb_dim) == (1, None), "train_round1.py changed: it now passes speakers itself"
+        orig_model(self, n_vocab, smap.n_rows, spk_emb_dim, *args, **kwargs)
+
+    def ds_init(self, *args, **kwargs):
+        assert kwargs.get("speaker_ids") is None
+        orig_ds(self, *args, **(kwargs | {"speaker_ids": smap.index}))
+
+    def collate(self, batch):
+        out = orig_collate(self, batch)
+        SPK["last"] = out["spk"]
+        return out
+
+    GradTTS.__init__, data.TextMelDataset.__init__, data.TextMelBatchCollate.__call__ = model_init, ds_init, collate
+    SPK["shift"] = shift
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("path", choices=["reference", "engine"])
@@ -85,14 +138,19 @@ def main():
     ap.add_argument("--batch-size", type=int, default=2)
     ap.add_argument("--deterministic", action="store_true")
     ap.add_argument("--reseed", action="store_true", help="reference: per-step reseeding as in the engine")
+    ap.add_argument("--shift-speakers", action="store_true", help="reference, speaker arms: negative control")
     args, overrides = ap.parse_known_args()
     os.environ.pop("MLFLOW_TRACKING_URI", None)
     os.chdir(HERE)
 
     if args.path == "reference":
-        os.environ["GRADTTS_ARM"] = args.arm
+        os.environ["GRADTTS_ARM"] = REFERENCE_ARM.get(args.arm, args.arm)
         os.environ["ROUND1_MANIFESTS"] = args.manifests
         install(args.seed if args.reseed else None)
+        if args.arm in SPEAKER_ARMS:
+            install_speakers(args.manifests, shift=args.shift_speakers)
+        else:
+            assert not args.shift_speakers, "--shift-speakers needs a speaker arm"
         import train_round1
 
         sys.argv = [
@@ -120,6 +178,9 @@ def main():
             # The reference loop (train_round1.py) takes espeak-ng's stress marks; S2 now trains on A4 labels
             # (research/26 A4), so the gate compares through the tests-only espeak_legacy hatch (untracked run).
             overrides = ["+data.stress_labels_source=espeak_legacy", *overrides]
+        if args.arm in SPEAKER_ARMS:  # the map of the training manifest, which is also the validation set
+            n_spks = manifest_speaker_map(args.manifests).n_rows
+            overrides = [f"model.n_spks={n_spks}", "data.val_split=train", *overrides]
         if not any(o.startswith("compile=") for o in overrides):
             # The R3 gate compares eager against the eager reference loop (train.yaml now defaults to inductor).
             overrides = ["compile=eager", *overrides]

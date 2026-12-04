@@ -45,8 +45,8 @@ def run(run_dir, manifests, steps, overrides, stop=0):
         *overrides,
     ]
     res = subprocess.run(cmd, cwd=HERE, capture_output=True, text=True)
-    if res.returncode:
-        sys.exit(res.stdout[-2000:] + res.stderr[-4000:])
+    if res.returncode != (4 if stop else 0):  # research/30 CR3: a stop_after_step stop exits 4, a finished run 0
+        sys.exit(f"exit {res.returncode}\n" + res.stdout[-2000:] + res.stderr[-4000:])
     return res.stdout
 
 
