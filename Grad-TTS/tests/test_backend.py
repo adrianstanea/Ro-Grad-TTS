@@ -192,6 +192,12 @@ def make_export(root: Path, arm: str, *extra: str) -> Path:
 
 
 ARMS = ("round1", "round1_marks", "round2_s2", "round1_spk")
+LEGACY_ARMS = frozenset({"round2_s2"})  # trained through the hatch: the backend loads them only when allowed
+
+
+def backend(arm: str, **kwargs) -> GradTTSBackend:
+    """A backend for ``exports[arm]``: ``allow_legacy_stress`` exactly for the hatch-trained export (S2 review I3)."""
+    return GradTTSBackend(allow_legacy_stress=arm in LEGACY_ARMS, **kwargs)
 
 
 @pytest.fixture(scope="module")
@@ -202,7 +208,7 @@ def exports(tmp_path_factory):
 @needs_manifest
 @pytest.mark.parametrize("arm", ARMS)
 def test_check_backend(exports, arm):
-    summary = check_backend(GradTTSBackend, exports[arm], check_stress=True)
+    summary = check_backend(lambda: backend(arm), exports[arm], check_stress=True)
     assert summary["items"] == 3 and all(n > 0 for n in summary["frames"].values())
     assert (summary["speaker"] is None) == (arm != "round1_spk")
 
@@ -210,7 +216,7 @@ def test_check_backend(exports, arm):
 @needs_manifest
 @pytest.mark.parametrize("arm", ["round2_s2", "round1_spk"])
 def test_backend_noise_is_the_item_seeded_generator(exports, arm):
-    b = GradTTSBackend()
+    b = backend(arm)
     b.load(exports[arm], device="cpu", dtype="float32")
     code = sorted(b.export.speaker_ids)[1] if b.export.n_spks > 1 else None
     row = b.export.speaker_row(code)
@@ -231,7 +237,7 @@ def test_backend_noise_is_the_item_seeded_generator(exports, arm):
 def test_text_path_matches_the_training_dataset(exports, arm):
     from data import TextMelDataset
 
-    b = GradTTSBackend()
+    b = backend(arm)
     b.load(exports[arm], device="cpu", dtype="float32")
     rows = _val_rows()[:4]
     ds = TextMelDataset(VAL, None, b.cfg.data.add_blank, stress_mode=b.export.stress_mode)
@@ -243,6 +249,21 @@ def test_text_path_matches_the_training_dataset(exports, arm):
         assert any(any(b.encode(r["text"])[1]) for r in rows), "factorised stress ids are all zero"
     else:
         assert not any(any(b.encode(r["text"])[1]) for r in rows)
+
+
+@needs_manifest
+def test_hatch_trained_export_is_refused_unless_allowed(exports):
+    """S2 review I3: an export trained through the espeak_legacy hatch (data.stress_labels_source) is never scored
+    by an evaluation: load refuses it unless the backend is built with allow_legacy_stress=True."""
+    cfg = torch.load(exports["round2_s2"], weights_only=True)["config"]
+    assert cfg["data"]["stress_labels_source"] == "espeak_legacy"
+    with pytest.raises(ValueError, match=r"stress_labels_source=espeak_legacy hatch.*allow_legacy_stress=True"):
+        GradTTSBackend().load(exports["round2_s2"], device="cpu", dtype="float32")
+    allowed = GradTTSBackend(allow_legacy_stress=True)
+    allowed.load(exports["round2_s2"], device="cpu", dtype="float32")
+    assert allowed.export.stress_mode == "factorised"
+    for arm in ("round1", "round1_marks", "round1_spk"):  # no hatch: loaded without the flag
+        GradTTSBackend().load(exports[arm], device="cpu", dtype="float32")
 
 
 def _patched(src: Path, dst: Path, **changes) -> Path:
@@ -303,7 +324,7 @@ JOA_CA = ("joa", "că")
 @needs_manifest
 @pytest.mark.parametrize("arm", ["round1", "round1_spk"])
 def test_none_export_refuses_any_stress_override(exports, arm):
-    b = GradTTSBackend()
+    b = backend(arm)
     b.load(exports[arm], device="cpu", dtype="float32")
     code = sorted(b.export.speaker_ids)[0] if b.export.n_spks > 1 else None
     row = b.export.speaker_row(code)
@@ -317,7 +338,7 @@ def test_none_export_refuses_any_stress_override(exports, arm):
 @needs_manifest
 @pytest.mark.parametrize("arm", ["round1_marks", "round2_s2"])
 def test_stress_override_path(exports, arm):
-    b = GradTTSBackend()
+    b = backend(arm)
     b.load(exports[arm], device="cpu", dtype="float32")
     plain = SynthItem("s", JOACA)
     same = SynthItem("s", JOACA, stress_override=(StressTarget("joacă", JOA_CA, 1),))  # espeak-ng's own stress
@@ -530,7 +551,9 @@ def test_a4_export_refuses_a_missing_or_mismatched_labeller(a4, exports, tmp_pat
     with pytest.raises(ValueError, match="tagger_version"):
         GradTTSBackend(stress_labeller=_labeller(a4["lex"], NewerTagger())).load(path, device="cpu", dtype="float32")
     with pytest.raises(ValueError, match="not trained on A4"):  # espeak-ng stress: no labeller wanted
-        GradTTSBackend(stress_labeller=_labeller(a4["lex"])).load(exports["round2_s2"], device="cpu", dtype="float32")
+        backend("round2_s2", stress_labeller=_labeller(a4["lex"])).load(
+            exports["round2_s2"], device="cpu", dtype="float32"
+        )
     fe = torch.load(path, weights_only=True)["frontend"]
     dropped = _patched(path, tmp_path / "d.pt", frontend={k: v for k, v in fe.items() if k != "stress_labeller"})
     with pytest.raises(ValueError, match="disagree"):
@@ -547,7 +570,7 @@ def test_a4_text_path_matches_the_training_dataset(a4, exports):
 
     b = GradTTSBackend(stress_labeller=_labeller(a4["lex"]))
     b.load(a4["export"], device="cpu", dtype="float32")
-    legacy = GradTTSBackend()
+    legacy = backend("round2_s2")
     legacy.load(exports["round2_s2"], device="cpu", dtype="float32")
     store = StressLabelStore.load(a4["sidecar"], a4["sha"])
     man = a4["manifest"]  # the 4 training rows (the sidecar labels those only)

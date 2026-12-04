@@ -14,8 +14,10 @@
   and ``load`` refuses such an export without one, or with one whose header differs from the export's (labeller
   id, RoLEX sha256, tagger, espeak-ng version, ro_canon, frontend). An export without ``stress_labeller`` (the
   tests' ``espeak_legacy`` hatch) keeps espeak-ng's marks split off by ``split_stress`` and refuses a labeller.
-  Interface gap: ``ro_tts_infer``'s ``Export`` doesn't carry ``frontend.stress_labeller``, so ``load`` reads it
-  from the export file itself (memory-mapped);
+  Such a hatch export (its config sets ``data.stress_labels_source``) is refused unless the backend is built with
+  ``GradTTSBackend(allow_legacy_stress=True)``, for tests and gates only: no evaluation may score a model trained
+  on espeak-ng's stress as an S2 model. Interface gap: ``ro_tts_infer``'s ``Export`` doesn't carry
+  ``frontend.stress_labeller``, so ``load`` reads it from the export file itself (memory-mapped);
 - H2.1 oracle stress (``SynthItem.stress_override``): the phonemes go through
   ``ro_tts_frontend.oracle.stress_override_phonemes`` before ``encode``, which moves the target words' primary
   marks (``marks``: the ˈ tokens move; ``factorised``: the stress ids move) and refuses an item it can't place,
@@ -51,7 +53,7 @@ from gradtts_ro.config import TrainConfig
 from gradtts_ro.text_processing import symbols
 from ro_tts_frontend import FRONTEND_VERSION, RomanianPhonemizer, encode, normalize
 from ro_tts_frontend.oracle import StressOverrideRefused, stress_override_phonemes
-from ro_tts_frontend.s2_labels import StressLabeller, encode_labelled
+from ro_tts_frontend.s2_labels import A4_RULE, StressLabeller, encode_labelled
 from ro_tts_infer.backend import ItemRefused, item_seed
 from ro_tts_infer.contracts import SamplingSpec, StressTarget, SynthItem, SynthOutput
 from ro_tts_infer.export import Export, read_export
@@ -126,6 +128,18 @@ def check_stress_labeller(cfg: TrainConfig, meta: dict | None, labeller: StressL
     return True
 
 
+def check_legacy_stress(cfg: TrainConfig, allow: bool) -> None:
+    """Refuse an export trained through the ``espeak_legacy`` hatch (``data.stress_labels_source`` set: factorised
+    stress from espeak-ng's own marks, not the A4 labels) unless ``allow`` (tests and gates only)."""
+    source = cfg.data.stress_labels_source
+    if source is not None and not allow:
+        raise ValueError(
+            f"this export was trained through the tests-only data.stress_labels_source={source} hatch (espeak-ng's "
+            "stress, not the A4 labels): refused for evaluation; pass GradTTSBackend(allow_legacy_stress=True) in "
+            f"tests and gates only. {A4_RULE}"
+        )
+
+
 def _code_row(export: Export, item: SynthItem) -> int:
     try:
         return export.speaker_row(item.speaker)
@@ -138,9 +152,12 @@ class GradTTSBackend:
     output = "mel"
     native_sr = 22050
 
-    def __init__(self, stress_labeller: StressLabeller | None = None) -> None:
-        """``stress_labeller``: the A4 labeller an export trained on A4 stress labels needs (module docstring)."""
+    def __init__(self, stress_labeller: StressLabeller | None = None, *, allow_legacy_stress: bool = False) -> None:
+        """``stress_labeller``: the A4 labeller an export trained on A4 stress labels needs (module docstring);
+        ``allow_legacy_stress``: tests and gates only, accept an export trained through the ``espeak_legacy``
+        hatch (``data.stress_labels_source``), which ``load`` refuses otherwise."""
         self.stress_labeller = stress_labeller
+        self.allow_legacy_stress = allow_legacy_stress
         self._labelled = False
         self.export: Export | None = None
         self.cfg: TrainConfig | None = None
@@ -167,6 +184,7 @@ class GradTTSBackend:
         cfg = TrainConfig.model_validate(config)  # extra="forbid": a config this fork doesn't know is refused
         if cfg.data.stress_mode != exp.stress_mode:
             raise ValueError(f"config stress_mode {cfg.data.stress_mode!r} != export {exp.stress_mode!r}")
+        check_legacy_stress(cfg, self.allow_legacy_stress)
         labelled = check_stress_labeller(cfg, export_stress_labeller(Path(export)), self.stress_labeller)
         with torch.random.fork_rng(devices=[]):  # module init draws from the global RNG; restore it after
             model = GradTTSAdapter(cfg, exp.speaker_map).build_model()
