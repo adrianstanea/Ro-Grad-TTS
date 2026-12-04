@@ -8,6 +8,11 @@
   blank_id=len(symbols))``, exactly the manifest phonemes (``ro_tts_data.manifest``) and ``data.py``'s
   ``TextMelDataset.get_pair`` that training used. ``factorised`` stress ids are espeak-ng's marks split off by
   ``split_stress``, as the ``round2_s2`` data path computes them (no external stress labels);
+- H2.1 oracle stress (``SynthItem.stress_override``): the phonemes go through
+  ``ro_tts_frontend.oracle.stress_override_phonemes`` before ``encode``, which moves the target words' primary
+  marks (``marks``: the ˈ tokens move; ``factorised``: the stress ids move) and refuses an item it can't place,
+  and any override on a ``none`` export. Every item is encoded, and so validated, before any is synthesised.
+  Without an override the phonemes are passed through untouched;
 - noise: a ``torch.Generator`` seeded with ``item_seed(sampling.seed, item_id)``, drawn on the CPU in float32
   (``GradTTS.forward(generator=...)``); the global RNG is never used, and the model is built under
   ``torch.random.fork_rng`` so ``load`` leaves it untouched too;
@@ -29,8 +34,9 @@ from gradtts_ro.adapter import FRONTEND_NAME, GradTTSAdapter
 from gradtts_ro.config import TrainConfig
 from gradtts_ro.text_processing import symbols
 from ro_tts_frontend import FRONTEND_VERSION, RomanianPhonemizer, encode, normalize
+from ro_tts_frontend.oracle import stress_override_phonemes
 from ro_tts_infer.backend import item_seed
-from ro_tts_infer.contracts import SamplingSpec, SynthItem, SynthOutput
+from ro_tts_infer.contracts import SamplingSpec, StressTarget, SynthItem, SynthOutput
 from ro_tts_infer.export import Export, read_export
 
 SUPPORTED_FRONTEND = (FRONTEND_NAME, "ro-frontend-1")
@@ -115,10 +121,12 @@ class GradTTSBackend:
         self.export, self.cfg = exp, cfg
         self._phonemizer = RomanianPhonemizer()
 
-    def encode(self, text: str) -> tuple[list[int], list[int]]:
-        """Token and stress ids for ``text``, as the training data path builds them from the manifest."""
+    def encode(self, text: str, stress_override: Sequence[StressTarget] | None = None) -> tuple[list[int], list[int]]:
+        """Token and stress ids for ``text``, as the training data path builds them from the manifest; with
+        ``stress_override``, the H2.1 oracle stress of the target words (ValueError if it can't be placed)."""
         phonemes = self._phonemizer([normalize(text)])[0]
         mode, add_blank = self.export.stress_mode, self.cfg.data.add_blank
+        phonemes = stress_override_phonemes(text, phonemes, stress_override, mode, phonemize=self._phonemizer)
         enc = encode(phonemes, text, stress_mode=mode, add_blank=add_blank, blank_id=len(symbols))
         return enc.tokens, enc.stress
 
@@ -126,12 +134,16 @@ class GradTTSBackend:
         if self.model is None:
             raise RuntimeError("load() an export first")
         check_sampling(sampling)
-        rows = [speaker_row(self.export, it) for it in items]  # refuse a bad item before synthesising any
-        for item, row in zip(items, rows, strict=True):
-            yield self._one(item, row, sampling)
+        # refuse a bad item (speaker, stress override) before synthesising any
+        rows = [speaker_row(self.export, it) for it in items]
+        encoded = [self.encode(it.text, it.stress_override) for it in items]
+        for item, row, enc in zip(items, rows, encoded, strict=True):
+            yield self._one(item, row, enc, sampling)
 
-    def _one(self, item: SynthItem, row: int | None, sampling: SamplingSpec) -> SynthOutput:
-        tokens, stress = self.encode(item.text)
+    def _one(
+        self, item: SynthItem, row: int | None, enc: tuple[list[int], list[int]], sampling: SamplingSpec
+    ) -> SynthOutput:
+        tokens, stress = enc
         if not tokens:
             return SynthOutput(item.item_id, np.zeros((80, 0), np.float32), None, 0, failure="empty")
         x = torch.tensor([tokens], dtype=torch.long, device=self.device)
