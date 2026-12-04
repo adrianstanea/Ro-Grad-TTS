@@ -29,10 +29,12 @@ class TextMelDataset(torch.utils.data.Dataset):
     def __init__(self, filelist_path, phonemizer, add_blank=True,
                  n_fft=1024, n_mels=80, sample_rate=22050,
                  hop_length=256, win_length=1024, f_min=0., f_max=8000, stress_mode=None,
-                 speaker_ids=None):
+                 speaker_ids=None, stress_labels=None):
         # Round 1-3: `.jsonl` manifests (packages/ro_tts_data in the dissertation repo) carry frozen
         # phonemes from the shared frontend; stress_mode is none | factorised | marks.
         # speaker_ids (R1-spk): speaker -> id (ro_tts_data.speakers.SpeakerMap.index); items then carry 'spk'.
+        # stress_labels (S2, research/26 A4): a loaded ro_tts_frontend.s2_labels.StressLabelStore; each row's
+        # factorised stress ids come from its A4 word labels (tokens unchanged). Every row must be in it.
         self.manifest = str(filelist_path).endswith('.jsonl')
         if self.manifest:
             with open(filelist_path, encoding='utf-8') as fh:
@@ -48,6 +50,11 @@ class TextMelDataset(torch.utils.data.Dataset):
             unknown = {row['speaker'] for row in self.filepaths_and_text} - speaker_ids.keys()
             if unknown:
                 raise ValueError(f'{len(unknown)} speaker(s) of {filelist_path} are not in the speaker map')
+        if stress_labels is not None:
+            if not self.manifest or self.stress_mode != 'factorised':
+                raise ValueError('A4 stress labels need a .jsonl manifest and stress_mode factorised')
+            stress_labels.check_manifest(self.filepaths_and_text)  # a missing utterance raises here
+        self.stress_labels = stress_labels
         self.phonemizer = phonemizer
         self.add_blank = add_blank
         self.n_fft = n_fft
@@ -64,8 +71,12 @@ class TextMelDataset(torch.utils.data.Dataset):
         if self.manifest:
             from ro_tts_frontend import encode
             row = filepath_and_text
-            enc = encode(row['phonemes'], row['text'], stress_mode=self.stress_mode,
-                         add_blank=self.add_blank, blank_id=len(symbols))
+            if self.stress_labels is not None:
+                enc = self.stress_labels.encode(row['id'], row['phonemes'], row['text'],
+                                                add_blank=self.add_blank, blank_id=len(symbols))
+            else:
+                enc = encode(row['phonemes'], row['text'], stress_mode=self.stress_mode,
+                             add_blank=self.add_blank, blank_id=len(symbols))
             return torch.IntTensor(enc.tokens), self.get_mel(row['audio']), torch.LongTensor(enc.stress)
         filepath, text = filepath_and_text[0], filepath_and_text[1]
         phoneme = self.get_phonemes(text, add_blank=self.add_blank)

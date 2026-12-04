@@ -116,6 +116,10 @@ def main():
         install()
         import train_engine
 
+        if args.arm == "round2_s2":
+            # The reference loop (train_round1.py) takes espeak-ng's stress marks; S2 now trains on A4 labels
+            # (research/26 A4), so the gate compares through the tests-only espeak_legacy hatch (untracked run).
+            overrides = ["+data.stress_labels_source=espeak_legacy", *overrides]
         if not any(o.startswith("compile=") for o in overrides):
             # The R3 gate compares eager against the eager reference loop (train.yaml now defaults to inductor).
             overrides = ["compile=eager", *overrides]

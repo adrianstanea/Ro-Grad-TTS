@@ -10,7 +10,9 @@ of the base's trained rows, for the adaptation speaker (research/collab/orch-a/1
 
 Adaptation bases come through the engine (``EngineConfig.init_from``, M0-M1 item d): ``check_init``
 refuses a base before anything is pinned, ``init_weights`` loads it (strict) into the fresh model.
-``export_state`` is the metadata every export carries (M0-M1 brief, "Export metadata").
+``export_state`` is the metadata every export carries (M0-M1 brief, "Export metadata"); an S2 run on A4 labels
+(research/26 A4) adds ``frontend.stress_labeller`` = ``{id, sha256, header}``: the sidecar header's labeller id,
+the sidecar's sha256 and its full header, which an inference-time labeller must reproduce (``gradtts_ro.backend``).
 """
 
 import torch
@@ -21,6 +23,7 @@ from gradtts_ro.text_processing import symbols
 from ro_tts_data.mel_contract import CONTRACT_V1, MelNormalisation
 from ro_tts_data.speakers import SpeakerMap
 from ro_tts_frontend import FRONTEND_VERSION
+from ro_tts_frontend.s2_labels import StressLabelStore
 from ro_tts_train import TrainAdapter
 from ro_tts_train.init_from import weights_of
 
@@ -29,10 +32,16 @@ MEL_NORMALISATION = MelNormalisation(kind="none")  # Grad-TTS trains on the cont
 
 
 class GradTTSAdapter(TrainAdapter):
-    def __init__(self, cfg: TrainConfig, speakers: SpeakerMap | None = None):
+    def __init__(
+        self, cfg: TrainConfig, speakers: SpeakerMap | None = None, stress_labels: StressLabelStore | None = None
+    ):
+        """``stress_labels``: the loaded A4 sidecar of an S2 run (training); the backend builds the model without."""
         if (speakers is None) != (cfg.model.n_spks == 1):
             raise ValueError(f"n_spks={cfg.model.n_spks} needs {'no ' if cfg.model.n_spks == 1 else 'a '}speaker map")
-        self.cfg, self.speakers = cfg, speakers
+        want = cfg.data.stress_labels
+        if stress_labels is not None and (want is None or stress_labels.sha256 != want.sha256):
+            raise ValueError("the stress-label sidecar is not the one data.stress_labels names")
+        self.cfg, self.speakers, self.stress_labels = cfg, speakers, stress_labels
 
     def build_model(self) -> GradTTS:
         c = self.cfg.model
@@ -101,10 +110,18 @@ class GradTTSAdapter(TrainAdapter):
         return dur + prior + diff, {"dur": dur, "prior": prior, "diff": diff}
 
     def export_state(self) -> dict:
-        """Merged into every export: frontend, mel contract and normalisation, ``n_spks``, and for the
-        speaker arms the speaker map (``SpeakerMap.export_state()``, the adaptation's mean row included)."""
+        """Merged into every export: frontend (with ``stress_labeller`` for an S2 run on A4 labels), mel contract
+        and normalisation, ``n_spks``, and for the speaker arms the speaker map (``SpeakerMap.export_state()``, the
+        adaptation's mean row included)."""
+        frontend = {"name": FRONTEND_NAME, "version": FRONTEND_VERSION, "stress_mode": self.cfg.data.stress_mode}
+        if self.cfg.data.stress_labels is not None:
+            if self.stress_labels is None:
+                raise RuntimeError(
+                    "an S2 export needs the loaded stress-label sidecar (GradTTSAdapter(stress_labels=))"
+                )
+            frontend["stress_labeller"] = self.stress_labels.export_state()
         out = {
-            "frontend": {"name": FRONTEND_NAME, "version": FRONTEND_VERSION, "stress_mode": self.cfg.data.stress_mode},
+            "frontend": frontend,
             "mel_contract_sha256": CONTRACT_V1.sha256,
             "mel_normalisation": MEL_NORMALISATION.model_dump(mode="json"),
             "n_spks": 1,

@@ -17,6 +17,8 @@ The engine (M0-M1) does the run plumbing: the resolved config (``resolved_config
 ``engine.export_steps`` and the final step (run_dir/exports/), and the adaptation base
 (``engine.init_from``: pinned at run_dir/init_from.pt, refused by ``GradTTSAdapter.check_init``,
 loaded by ``GradTTSAdapter.init_weights``; its sha256 is the identity's ``init_from_sha256``).
+S2 (round2_s2, research/26 A4): ``data.stress_labels={sidecar:'<path>',sha256:'<hex>'}`` names the A4 labeller
+sidecar; the dataset reads it once (sha256 checked) and takes each utterance's stress ids from its labels.
 This replaces params.py/GRADTTS_ARM and train_round1.py for the Round arms; train_round1.py is kept
 only as the reference of the porting gate (tests/test_porting_gate.py).
 """
@@ -30,6 +32,7 @@ import torch
 from omegaconf import DictConfig, OmegaConf
 
 from ro_tts_data.speakers import SpeakerMap, manifest_speakers
+from ro_tts_frontend.s2_labels import StressLabelStore
 from ro_tts_train import Engine, resolve_init, run_identity
 from ro_tts_train.init_from import INIT_FILE, INIT_META
 
@@ -76,7 +79,16 @@ def speaker_map(cfg: TrainConfig, base_map: SpeakerMap | None = None) -> Speaker
     )
 
 
-def build_dataset(cfg: TrainConfig, speakers: SpeakerMap | None) -> TextMelDataset:
+def stress_label_store(cfg: TrainConfig) -> StressLabelStore | None:
+    """S2 (research/26 A4): the A4 labeller sidecar, read once and checked against ``data.stress_labels.sha256``;
+    None for the other arms and the espeak_legacy test hatch."""
+    s = cfg.data.stress_labels
+    return None if s is None else StressLabelStore.load(s.sidecar, s.sha256)
+
+
+def build_dataset(
+    cfg: TrainConfig, speakers: SpeakerMap | None, stress_labels: StressLabelStore | None = None
+) -> TextMelDataset:
     d = cfg.data
     return TextMelDataset(
         d.train_manifest,
@@ -91,6 +103,7 @@ def build_dataset(cfg: TrainConfig, speakers: SpeakerMap | None) -> TextMelDatas
         d.f_max,
         stress_mode=d.stress_mode,
         speaker_ids=speakers.index if speakers else None,
+        stress_labels=stress_labels,
     )
 
 
@@ -108,9 +121,11 @@ def build_engine(cfg: TrainConfig) -> Engine:
     d = cfg.data
     # the adaptation set and validation speakers are checked here, before the engine pins the base
     speakers = speaker_map(cfg, base_speaker_map(cfg))
-    dataset = build_dataset(cfg, speakers)
-    adapter = GradTTSAdapter(cfg, speakers)
-    identity_config = cfg.identity_config()  # the engine adds the base's init_from_sha256 to the identity
+    labels = stress_label_store(cfg)
+    dataset = build_dataset(cfg, speakers, labels)
+    adapter = GradTTSAdapter(cfg, speakers, stress_labels=labels)
+    # the engine adds the base's init_from_sha256 to the identity; S2 adds stress_labels_sha256 (TrainConfig)
+    identity_config = cfg.identity_config()
     if speakers is not None:  # a different map is a different run (resume refused)
         identity_config |= speakers.state()
     identity = run_identity(identity_config, str(HERE), d.train_manifest)

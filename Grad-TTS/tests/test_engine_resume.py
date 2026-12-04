@@ -5,7 +5,8 @@ stop after step 3 is mid-epoch and after step 5 the epoch boundary. Two uninterr
 must match bit for bit; each resumed run must match them bit for bit in every logged quantity and
 in the final weights. Two DataLoader workers exercise prefetching. Also: a changed identity is
 refused (A0), one MLflow run per run directory, adaptation from a base checkpoint (engine.init_from)
-with weights exported at fixed steps (engine.export_steps).
+with weights exported at fixed steps (engine.export_steps). The S2 arm trains on A4 labels (research/26 A4): a
+synthetic sidecar (``ro_tts_frontend.testing``) labels the 10 utterances.
 """
 
 import hashlib
@@ -32,7 +33,17 @@ def manifests(tmp_path_factory):
     rows = VAL.read_text(encoding="utf-8").splitlines()[:10]
     for name in ("train.jsonl", "adapt_bas_10.jsonl"):
         (d / name).write_text("\n".join(rows) + "\n", encoding="utf-8")
+    from ro_tts_frontend.testing import first_vowel_rolex, write_test_sidecar
+
+    parsed = [json.loads(r) for r in rows]
+    write_test_sidecar(parsed, d / "stress_labels.jsonl", first_vowel_rolex([r["text"] for r in parsed], d / "rolex"))
     return d
+
+
+def _labels(manifests):
+    """The S2 sidecar override (research/26 A4) for the manifests' synthetic sidecar."""
+    path = manifests / "stress_labels.jsonl"
+    return f"data.stress_labels={{sidecar:'{path}',sha256:'{hashlib.sha256(path.read_bytes()).hexdigest()}'}}"
 
 
 def _run(manifests, run_dir, *overrides, env_extra=None, check=True):
@@ -53,6 +64,7 @@ def _run(manifests, run_dir, *overrides, env_extra=None, check=True):
         f"engine.run_dir={run_dir}",
         "engine.deterministic=false",
         "compile=eager",  # the eager default these gates were fixed on (train.yaml now: inductor)
+        _labels(manifests),
         *overrides,
     ]
     res = subprocess.run(cmd, cwd=HERE, env=env, capture_output=True, text=True, timeout=1800)
@@ -97,16 +109,27 @@ def test_aa_controls_match_bitwise(controls):
     assert cfg["arm"] == "round2_s2" and cfg["model"]["n_stress"] == 3 and cfg["engine"]["batch_size"] == 2
 
 
-def test_exports_carry_the_metadata(controls):  # M0-M1 brief, "Export metadata" (added with Part C)
+def _sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_exports_carry_the_metadata(manifests, controls):  # M0-M1 brief, "Export metadata" (added with Part C)
     from ro_tts_data.mel_contract import CONTRACT_V1
     from ro_tts_frontend import FRONTEND_VERSION
+    from ro_tts_frontend.s2_labels import StressLabelStore
 
     a = controls[0]
     index = json.loads((a / "exports" / "index.json").read_text())
     assert [e["step"] for e in index["exports"]] == [STEPS]  # no export_steps: the final step only
     export = torch.load(a / "exports" / index["exports"][0]["file"], weights_only=True)
     assert export["format"] == "ro_tts.export/1" and export["step"] == STEPS
-    assert export["frontend"] == {"name": "ro_tts_frontend", "version": FRONTEND_VERSION, "stress_mode": "factorised"}
+    labels = StressLabelStore.load(manifests / "stress_labels.jsonl", _sha(manifests / "stress_labels.jsonl"))
+    assert export["frontend"] == {
+        "name": "ro_tts_frontend",
+        "version": FRONTEND_VERSION,
+        "stress_mode": "factorised",
+        "stress_labeller": labels.export_state(),  # S2 on A4 labels: {id, sha256, header}
+    }
     assert export["mel_contract_sha256"] == CONTRACT_V1.sha256
     assert export["mel_normalisation"] == {"kind": "none", "mean": None, "std": None}
     assert export["n_spks"] == 1 and not {"speaker_map", "speaker_map_sha256", "speaker_ids"} & export.keys()
@@ -202,7 +225,13 @@ def test_adaptation_starts_from_base_weights_and_keeps_steps(manifests, controls
     import train_engine
 
     cfg = train_engine.load_config(
-        ["experiment=round2_s2", "adapt=bas_10", f"engine.init_from={base}", f"data.manifest_dir={manifests}"]
+        [
+            "experiment=round2_s2",
+            "adapt=bas_10",
+            f"engine.init_from={base}",
+            f"data.manifest_dir={manifests}",
+            _labels(manifests),
+        ]
     )
     from gradtts_ro.adapter import GradTTSAdapter
 

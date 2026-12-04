@@ -1,5 +1,7 @@
 # @package _global_
-# Round 2 S2: factorised stress, zero-initialised stress embedding
+# Round 2 S2: factorised stress, zero-initialised stress embedding. The stress ids come from the A4 labeller
+# sidecar (research/26 A4, ADR 0021 item 5), which every run must name:
+#   data.stress_labels={sidecar:'<path>',sha256:'<hex>'}
 arm: round2_s2
 data:
   stress_mode: factorised

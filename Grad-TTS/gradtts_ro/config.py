@@ -8,14 +8,16 @@ annotations``: Pydantic resolves the annotations at class creation.
 
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from ro_tts_data.mel_contract import CONTRACT_V1
+from ro_tts_frontend.s2_labels import A4_RULE
 from ro_tts_train import EngineConfig
 
 PosInt = Annotated[int, Field(ge=1)]
 NonNegInt = Annotated[int, Field(ge=0)]
 Name = Annotated[str, Field(min_length=1)]
+Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 # arm -> (stress_mode, n_stress); docs/ROUND1.md section 6 (same table as the legacy params.py)
 ARMS = {
@@ -45,6 +47,19 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+class StressLabelsConfig(_Strict):
+    """``data.stress_labels``: the A4 labeller sidecar the S2 arm trains on (research/26 A4, ADR 0021 item 5),
+    written by ``ro_tts_frontend.stress_labels.write_stress_sidecar``; ``sha256`` is its content hash, checked
+    when the dataset loads it and recorded in the run identity as ``stress_labels_sha256``."""
+
+    sidecar: Name
+    sha256: Sha256
+
+
+# The escape hatch for tests and gates only: factorised stress ids from espeak-ng's own marks, as before A4.
+ESPEAK_LEGACY = "espeak_legacy"
+
+
 class DataConfig(_Strict):
     manifest_dir: Name
     train_split: Name = Field(description="manifest file <manifest_dir>/<train_split>.jsonl")
@@ -59,6 +74,22 @@ class DataConfig(_Strict):
     win_length: Annotated[PosInt, _contract("win_length")]
     f_min: Annotated[NonNegInt, _contract("fmin")]
     f_max: Annotated[PosInt, _contract("fmax")]
+    stress_labels: StressLabelsConfig | None = Field(None, description="the A4 sidecar; required by factorised arms")
+    stress_labels_source: Literal["espeak_legacy"] | None = Field(
+        None,
+        description="TESTS AND GATES ONLY: factorised stress from espeak-ng's marks (no sidecar); refused on any "
+        "MLflow-tracked run (engine.experiment set), so never in a registered run; set with a '+' override",
+    )
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_stress_labels(self, handler):
+        """No ``stress_labels``/``stress_labels_source`` keys while unset, so the other arms' resolved config, run
+        identity and export config stay what they were before A4."""
+        data = handler(self)
+        for key in ("stress_labels", "stress_labels_source"):
+            if getattr(self, key) is None:
+                data.pop(key, None)
+        return data
 
     @property
     def train_manifest(self) -> str:
@@ -131,8 +162,38 @@ class TrainConfig(_Strict):
         steps = self.engine.export_steps
         if list(steps) != sorted(set(steps)) or (steps and steps[-1] > self.engine.max_steps):
             raise ValueError(f"engine.export_steps must be increasing and <= engine.max_steps: {steps}")
+        self._check_stress_labels()
         return self
 
+    def _check_stress_labels(self) -> None:
+        """A4: factorised stress needs the labeller sidecar (or, in tests and gates only, the espeak_legacy
+        hatch); the other stress modes have no stress ids, so they refuse both."""
+        d = self.data
+        if d.stress_mode != "factorised":
+            if d.stress_labels is not None or d.stress_labels_source is not None:
+                raise ValueError(
+                    f"stress_mode {d.stress_mode} has no stress ids: data.stress_labels and "
+                    "data.stress_labels_source are refused (only stress_mode factorised takes them)"
+                )
+            return
+        if d.stress_labels is None and d.stress_labels_source is None:
+            raise ValueError(
+                f"arm {self.arm} (stress_mode factorised) needs data.stress_labels={{sidecar: <path>, sha256: <hex>}}: "
+                f"{A4_RULE}"
+            )
+        if d.stress_labels is not None and d.stress_labels_source is not None:
+            raise ValueError("data.stress_labels and data.stress_labels_source=espeak_legacy are exclusive")
+        if d.stress_labels_source == ESPEAK_LEGACY and self.engine.experiment is not None:
+            raise ValueError(
+                "data.stress_labels_source=espeak_legacy (espeak-ng's own stress) is for tests and gates only: "
+                f"refused on an MLflow-tracked run (engine.experiment={self.engine.experiment!r}); {A4_RULE}"
+            )
+
     def identity_config(self) -> dict:
-        """The trajectory-shaping settings outside the engine (the engine hashes its own)."""
-        return self.model_dump(mode="json", include={"model_name", "arm", "data", "model", "optim"})
+        """The trajectory-shaping settings outside the engine (the engine hashes its own). The A4 sidecar enters
+        as ``stress_labels_sha256`` (its content, not where it lies)."""
+        out = self.model_dump(mode="json", include={"model_name", "arm", "data", "model", "optim"})
+        labels = out["data"].pop("stress_labels", None)
+        if labels is not None:
+            out["stress_labels_sha256"] = labels["sha256"]
+        return out
