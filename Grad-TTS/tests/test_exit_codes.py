@@ -7,7 +7,9 @@ import sys
 
 import pytest
 
-from train_engine import EXIT_CODES, exit_code
+sys.path.insert(0, os.path.dirname(__file__))  # sibling test module (test_backend)
+
+from train_engine import EXIT_CODES, exit_code  # noqa: E402
 from test_backend import N_SPK, TINY, VAL, _val_rows, _write  # noqa: F401
 
 
