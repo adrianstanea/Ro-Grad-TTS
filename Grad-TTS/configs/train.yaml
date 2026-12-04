@@ -10,7 +10,7 @@ defaults:
   - _self_
   - data: swara_round1
   - model: gradtts
-  - experiment: ???  # round1 | round1_marks | round2_s2 | round1_spk, always explicit
+  - experiment: ???  # round1 | round1_marks | round2_s2 | round1_spk | round2_s5, always explicit
   - compile: inductor  # research/30 C4: a bare experiment=<arm> trains compiled
   - adapt: null
   - override hydra/job_logging: disabled

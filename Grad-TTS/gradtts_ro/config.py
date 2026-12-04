@@ -27,9 +27,12 @@ ARMS = {
     # 2 secondary, 3 unknown (the A4′ labels' homograph, OOV and alignment abstentions)
     "round2_s2": ("factorised", 4),
     "round1_spk": ("none", 0),  # R1-spk (ADR 0019 D2): round1 plus speaker ids, research/collab/orch-a/10
+    "round2_s5": ("factorised", 0),  # S5 (research/35 §2): R1-spk plus stress ids into the duration predictor only
 }
-# The arms that condition on speaker ids (n_spks > 1): R1-spk and S2, whose H2.1 control is R1-spk (research/26 §3.1).
-SPEAKER_ARMS = frozenset({"round1_spk", "round2_s2"})
+# The arms that condition on speaker ids (n_spks > 1): R1-spk, and S2 and S5, whose control is R1-spk (research/26
+# §3.1, research/35 §2).
+SPEAKER_ARMS = frozenset({"round1_spk", "round2_s2", "round2_s5"})
+DP_STRESS_ARMS = frozenset({"round2_s5"})  # the arms with model.dp_stress (and only they)
 COMPILE_TARGETS = ("encoder", "decoder.estimator")
 
 
@@ -103,6 +106,16 @@ class DataConfig(_Strict):
         return f"{self.manifest_dir}/{self.val_split}.jsonl"
 
 
+class DPStressConfig(_Strict):
+    """``model.dp_stress`` (S5, research/35 §2): ``nn.Embedding(n, dim)`` of the per-token stress ids (0 none,
+    1 primary, 2 secondary), concatenated to the duration predictor's detached input through ``dim`` zero-initialised
+    extra input channels of its first layer. The embedding is drawn from a seed derived from the run seed
+    (``gradtts_ro.adapter.dp_stress_seed``) without touching the global RNG."""
+
+    n: Literal[3]
+    dim: PosInt
+
+
 class ModelConfig(_Strict):
     n_enc_channels: PosInt
     filter_channels: PosInt
@@ -120,6 +133,22 @@ class ModelConfig(_Strict):
     n_spks: PosInt = Field(description="1: no speaker input; > 1: speaker ids of the base training speakers")
     spk_emb_dim: PosInt = Field(description="speaker embedding width (upstream Grad-TTS: 64)")
     out_size: Annotated[int, Field(ge=4, multiple_of=4, description="decoder crop in frames (2 U-Net downsamplings)")]
+    dp_stress: DPStressConfig | None = Field(None, description="S5: stress ids into the duration predictor only")
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_dp_stress(self, handler):
+        """No ``dp_stress`` key while unset, so every other arm's resolved config, run identity and export config stay
+        what they were before S5."""
+        data = handler(self)
+        if self.dp_stress is None:
+            data.pop("dp_stress", None)
+        return data
+
+    @property
+    def needs_stress_ids(self) -> bool:
+        """Whether the model takes per-token stress ids: S2 (``n_stress > 0``, into the phoneme embedding) or S5
+        (``dp_stress``, into the duration predictor only). Both take them from the A4 sidecar."""
+        return self.n_stress > 0 or self.dp_stress is not None
 
 
 class OptimConfig(_Strict):
@@ -135,7 +164,7 @@ class AdaptConfig(_Strict):
 
 class TrainConfig(_Strict):
     model_name: Literal["gradtts"]
-    arm: Literal["round1", "round1_marks", "round2_s2", "round1_spk"]
+    arm: Literal["round1", "round1_marks", "round2_s2", "round1_spk", "round2_s5"]
     seed: NonNegInt
     run_root: Name
     run_name: Name
@@ -151,6 +180,11 @@ class TrainConfig(_Strict):
             raise ValueError(
                 f"arm {self.arm} needs (stress_mode, n_stress) = {ARMS[self.arm]}, "
                 f"got ({self.data.stress_mode}, {self.model.n_stress})"
+            )
+        if (self.model.dp_stress is not None) != (self.arm in DP_STRESS_ARMS):
+            raise ValueError(
+                f"arm {self.arm} {'needs' if self.arm in DP_STRESS_ARMS else 'takes no'} model.dp_stress "
+                "(S5: stress ids into the duration predictor only)"
             )
         if (self.model.n_spks > 1) != (self.arm in SPEAKER_ARMS):
             raise ValueError(f"arm {self.arm} needs model.n_spks {'> 1' if self.arm in SPEAKER_ARMS else '= 1'}")
@@ -169,10 +203,16 @@ class TrainConfig(_Strict):
         return self
 
     def _check_stress_labels(self) -> None:
-        """A4 and A15: factorised stress needs the A4′ labeller sidecar (or, in tests and gates only, the
-        espeak_legacy hatch); the other stress modes have no stress ids, so they refuse both."""
+        """A4 and A15: a model that takes stress ids (S2's embedding, S5's duration predictor:
+        ``model.needs_stress_ids``) reads them from stress_mode factorised and needs the A4′ labeller sidecar (or, in
+        tests and gates only, the espeak_legacy hatch); the other arms have no stress ids, so they refuse both."""
         d = self.data
-        if d.stress_mode != "factorised":
+        if self.model.needs_stress_ids != (d.stress_mode == "factorised"):
+            raise ValueError(
+                f"stress_mode {d.stress_mode} with n_stress={self.model.n_stress}, dp_stress={self.model.dp_stress}: "
+                "stress ids (stress_mode factorised) exactly when the model takes them (n_stress > 0 or dp_stress)"
+            )
+        if not self.model.needs_stress_ids:
             if d.stress_labels is not None or d.stress_labels_source is not None:
                 raise ValueError(
                     f"stress_mode {d.stress_mode} has no stress ids: data.stress_labels and "

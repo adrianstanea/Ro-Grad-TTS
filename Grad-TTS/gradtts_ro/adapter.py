@@ -13,7 +13,13 @@ refuses a base before anything is pinned, ``init_weights`` loads it (strict) int
 ``export_state`` is the metadata every export carries (M0-M1 brief, "Export metadata"); an S2 run on A4′ labels
 (research/26 A4 and A15) adds ``frontend.stress_labeller`` = ``{id, sha256, header}``: the sidecar header's labeller id,
 the sidecar's sha256 and its full header, which an inference-time labeller must reproduce (``gradtts_ro.backend``).
+
+S5 (``model.dp_stress``, research/35 §2): the model gets ``dp_stress=(n, dim, dp_stress_seed(seed))``; its stress
+embedding is drawn from that derived seed without touching the global RNG, so every other weight is R1-spk's. The
+data path, the export metadata and the adaptation checks are S2's (the A4 sidecar).
 """
+
+import hashlib
 
 import torch
 
@@ -28,6 +34,14 @@ from ro_tts_train import TrainAdapter
 from ro_tts_train.init_from import weights_of
 
 FRONTEND_NAME = "ro_tts_frontend"
+DP_STRESS_SEED_SALT = "ro-tts/s5/dp_stress"
+
+
+def dp_stress_seed(seed: int) -> int:
+    """S5: the seed of the duration-predictor stress embedding, derived from the run seed (the same rule in both
+    forks): the first 8 bytes of sha256("ro-tts/s5/dp_stress/<seed>"), big-endian, as a 63-bit integer."""
+    digest = hashlib.sha256(f"{DP_STRESS_SEED_SALT}/{seed}".encode()).digest()
+    return int.from_bytes(digest[:8], "big") >> 1
 MEL_NORMALISATION = MelNormalisation(kind="none")  # Grad-TTS trains on the contract mels as they are
 
 
@@ -64,6 +78,7 @@ class GradTTSAdapter(TrainAdapter):
             c.beta_max,
             c.pe_scale,
             n_stress=c.n_stress,
+            dp_stress=None if c.dp_stress is None else (c.dp_stress.n, c.dp_stress.dim, dp_stress_seed(self.cfg.seed)),
         )
         return model
 

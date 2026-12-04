@@ -21,7 +21,11 @@ from .utils import sequence_mask, generate_path, duration_loss, fix_len_compatib
 class GradTTS(BaseModule):
     def __init__(self, n_vocab, n_spks, spk_emb_dim, n_enc_channels, filter_channels, filter_channels_dp,
                  n_heads, n_enc_layers, enc_kernel, enc_dropout, window_size,
-                 n_feats, dec_dim, beta_min, beta_max, pe_scale, n_stress=0):
+                 n_feats, dec_dim, beta_min, beta_max, pe_scale, n_stress=0, dp_stress=None):
+        """``n_stress`` (S2): stress ids added to the phoneme embedding. ``dp_stress`` (S5, research/35 §2):
+        ``(n, dim, seed)``, stress ids into the duration predictor only (``TextEncoder``). Either way the
+        ``stress`` argument of ``forward``/``compute_loss`` carries the per-token ids; an S5 model routes them to the
+        duration predictor and gives the encoder none."""
         super(GradTTS, self).__init__()
         self.n_vocab = n_vocab
         self.n_spks = n_spks
@@ -45,8 +49,16 @@ class GradTTS(BaseModule):
         self.encoder = TextEncoder(n_vocab, n_feats, n_enc_channels,
                                    filter_channels, filter_channels_dp, n_heads,
                                    n_enc_layers, enc_kernel, enc_dropout, window_size,
-                                   spk_emb_dim, n_spks, n_stress)
+                                   spk_emb_dim, n_spks, n_stress, dp_stress=dp_stress)
+        self.dp_stress = dp_stress is not None
         self.decoder = Diffusion(n_feats, dec_dim, n_spks, spk_emb_dim, beta_min, beta_max, pe_scale)
+
+    def _encode(self, x, x_lengths, spk, stress):
+        """The text encoder, with ``stress`` routed: S5 gives the ids to the duration predictor only; every other arm
+        passes them to the encoder exactly as before."""
+        if self.dp_stress:
+            return self.encoder(x, x_lengths, spk, None, stress)
+        return self.encoder(x, x_lengths, spk, stress)
 
     @torch.no_grad()
     def forward(self, x, x_lengths, n_timesteps, temperature=1.0, stoc=False, spk=None, length_scale=1.0, stress=None,
@@ -82,7 +94,7 @@ class GradTTS(BaseModule):
             spk = self.spk_emb(spk)
 
         # Get encoder_outputs `mu_x` and log-scaled token durations `logw`
-        mu_x, logw, x_mask = self.encoder(x, x_lengths, spk, stress)
+        mu_x, logw, x_mask = self._encode(x, x_lengths, spk, stress)
 
         w = torch.exp(logw) * x_mask
         w_ceil = torch.ceil(w) * length_scale
@@ -136,7 +148,7 @@ class GradTTS(BaseModule):
             spk = self.spk_emb(spk)
 
         # Get encoder_outputs `mu_x` and log-scaled token durations `logw`
-        mu_x, logw, x_mask = self.encoder(x, x_lengths, spk, stress)
+        mu_x, logw, x_mask = self._encode(x, x_lengths, spk, stress)
         y_max_length = y.shape[-1]
 
         y_mask = sequence_mask(y_lengths, y_max_length).unsqueeze(1).to(x_mask)
