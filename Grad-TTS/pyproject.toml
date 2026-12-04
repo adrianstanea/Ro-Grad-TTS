@@ -26,6 +26,10 @@ train = [
     "inflect>=5.0.2",
 ]
 
+# ro_tts_infer's backend registry (M4b); from PYTHONPATH the name is "gradtts_ro.backend:GradTTSBackend"
+[project.entry-points."ro_tts.synth_backends"]
+gradtts = "gradtts_ro.backend:GradTTSBackend"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
