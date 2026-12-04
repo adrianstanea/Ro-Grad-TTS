@@ -3,6 +3,9 @@
 # compile defaults to inductor: Grad-TTS trains fp32 + torch.compile in every round (READINESS R4,
 # research/30 C4); compile=eager only where a test or the porting gate says so explicitly.
 # Validated after composition by gradtts_ro.config.TrainConfig (unknown keys are refused).
+# Run-level overrides use the same keys as Matcha (packages/ro_tts_train/README.md), none needs a "+": seed, adapt,
+# engine.run_dir, engine.run_uid, engine.max_steps, engine.max_gpu_hours, engine.export_steps, and with adapt=<set>
+# engine.init_from and engine.init_from_sha256 (declared in adapt/_base.yaml: init_from stays ??? there, required).
 defaults:
   - _self_
   - data: swara_round1
@@ -37,6 +40,8 @@ engine:
   num_workers: 4
   keep_checkpoints: 2
   stop_after_step: 0  # test hook: behave as if SIGTERM arrived after this step
+  max_gpu_hours: null  # budget stop (reason "budget") once the accounted GPU time reaches it
+  export_steps: []  # weights-only exports kept in run_dir/exports (the final step always is)
   experiment: ???
 
 hydra:  # the run directory, MLflow and config.json hold everything; Hydra writes nothing itself

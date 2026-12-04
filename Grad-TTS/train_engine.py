@@ -3,6 +3,12 @@
     python train_engine.py experiment=round1 seed=1               # round1 | round1_marks | round2_s2 | round1_spk
     python train_engine.py experiment=round1 seed=1 compile=eager # no torch.compile (tests, porting gate)
     python train_engine.py experiment=round1 adapt=bas_10 engine.init_from=/store/runs/.../exports/step-*.pt
+    python train_engine.py experiment=round1 adapt=bas_10 engine.init_from=<finished base run dir> \
+        engine.init_from_sha256=<sha256 of its final export>
+
+Run-level overrides (the same keys as Matcha, none needs a "+"): seed, adapt, engine.run_dir, engine.run_uid,
+engine.max_steps, engine.max_gpu_hours, engine.export_steps, and with adapt=<set> engine.init_from and
+engine.init_from_sha256.
 
 Hydra composes configs/train.yaml, then gradtts_ro.config.TrainConfig validates the resolved tree
 (unknown keys refused). The run resumes automatically from engine.run_dir; the resolved config and

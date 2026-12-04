@@ -125,7 +125,32 @@ def test_init_from_only_with_an_adaptation_set():
     with pytest.raises(ValidationError, match=r"engine\.init_from is the adaptation base"):
         train_engine.load_config(["experiment=round1", "+engine.init_from=/base.pt"])
     with pytest.raises(ValidationError, match="export_steps"):
-        train_engine.load_config(["experiment=round1", "engine.max_steps=10", "+engine.export_steps=[20]"])
+        train_engine.load_config(["experiment=round1", "engine.max_steps=10", "engine.export_steps=[20]"])
+
+
+def test_run_level_overrides_and_init_from_sha256(tmp_path):
+    """unify-keys (2026-12-04): the keys the evaluation lane writes on the command line, spelled as for
+    Matcha and none with a "+" (the init_from keys come with adapt=<set>); engine.init_from_sha256 reaches the
+    engine config and needs engine.init_from."""
+    digest = "0123456789abcdef" * 4
+    cfg = train_engine.load_config(
+        ["experiment=round1", "seed=7", "adapt=sgs_10", f"engine.run_dir={tmp_path / 'run'}",
+         "engine.run_uid=gradtts-x-seed7", "engine.max_steps=400", "engine.max_gpu_hours=2.5",
+         "engine.export_steps=[120,400]", f"engine.init_from={tmp_path / 'base'}", f"engine.init_from_sha256={digest}"]
+    )  # fmt: skip
+    e = cfg.engine
+    assert (cfg.seed, e.seed, cfg.adapt.name) == (7, 7, "sgs_10")
+    assert (e.run_dir, e.run_uid) == (str(tmp_path / "run"), "gradtts-x-seed7")
+    assert (e.max_steps, e.max_gpu_hours, e.export_steps) == (400, 2.5, (120, 400))
+    assert (e.init_from, e.init_from_sha256) == (str(tmp_path / "base"), digest)
+    base = train_engine.load_config(["experiment=round1"]).engine
+    assert (base.init_from, base.init_from_sha256, base.export_steps, base.max_gpu_hours) == (None, None, (), None)
+    with pytest.raises(ValidationError, match="init_from_sha256"):  # not a sha256
+        train_engine.load_config(
+            ["experiment=round1", "adapt=sgs_10", "engine.init_from=/b.pt", "engine.init_from_sha256=abc"]
+        )
+    with pytest.raises(ValidationError, match="init_from_sha256 is set without init_from"):
+        train_engine.load_config(["experiment=round1", f"+engine.init_from_sha256={digest}"])
 
 
 def test_experiment_is_mandatory():

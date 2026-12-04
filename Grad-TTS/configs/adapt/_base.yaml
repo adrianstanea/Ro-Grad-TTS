@@ -8,6 +8,7 @@ run_name: gradtts-${arm}-adapt_${adapt.name}-seed${seed}
 engine:
   run_dir: ${run_root}/adapt/${arm}/${adapt.name}/seed-${seed}
   init_from: ???  # the base: an engine checkpoint, an export, or a finished base run directory
+  init_from_sha256: null  # optional: expected sha256 of those weights (a run dir: of its final export or checkpoint)
   export_steps: [120, 400, 1000, 4000]
   max_steps: 4000
   save_every: 1000
