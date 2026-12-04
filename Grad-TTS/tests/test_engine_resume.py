@@ -85,6 +85,13 @@ def _final(run_dir, step=STEPS):
     return torch.load(run_dir / "checkpoints" / last["file"], weights_only=True)
 
 
+def _final_export(run_dir, step=STEPS):
+    """The export the engine wrote at the final step (``frontend.stress_labeller`` included for S2)."""
+    index = json.loads((run_dir / "exports" / "index.json").read_text())["exports"]
+    assert index[-1]["step"] == step
+    return run_dir / "exports" / index[-1]["file"]
+
+
 def _same_weights(a, b):
     return a.keys() == b.keys() and all(torch.equal(a[k], b[k]) for k in a)
 
@@ -192,11 +199,7 @@ def test_mlflow_one_run_across_resume(manifests, tmp_path, monkeypatch):
 
 
 def test_adaptation_starts_from_base_weights_and_keeps_steps(manifests, controls, tmp_path):
-    base = (
-        controls[0]
-        / "checkpoints"
-        / json.loads((controls[0] / "checkpoints" / "manifest.json").read_text())["generations"][-1]["file"]
-    )
+    base = _final_export(controls[0])  # an S2 base must be an export: it records its labeller (S2 review I1)
     run_dir = tmp_path / "adapt"
     _run(
         manifests,
@@ -248,11 +251,7 @@ def test_adaptation_starts_from_base_weights_and_keeps_steps(manifests, controls
 def test_adaptation_resumes_after_the_base_is_gone_and_refuses_another_base(manifests, controls, tmp_path):
     import shutil
 
-    src = (
-        controls[0]
-        / "checkpoints"
-        / json.loads((controls[0] / "checkpoints" / "manifest.json").read_text())["generations"][-1]["file"]
-    )
+    src = _final_export(controls[0])  # an S2 base must be an export: it records its labeller (S2 review I1)
     base = tmp_path / "base.pt"
     shutil.copyfile(src, base)
     run_dir = tmp_path / "adapt"
@@ -277,3 +276,14 @@ def test_adaptation_resumes_after_the_base_is_gone_and_refuses_another_base(mani
     torch.save({"model": _final(controls[0])["model"], "arm": "round1_marks"}, wrong_arm)
     res = _run(manifests, tmp_path / "adapt2", "adapt=bas_10", f"engine.init_from={wrong_arm}", *args[2:], check=False)
     assert res.returncode != 0 and "trained for arm round1_marks, not round2_s2" in res.stderr
+
+
+def test_s2_adaptation_refuses_a_checkpoint_base(manifests, controls, tmp_path):
+    """S2 review I1: an engine checkpoint records no frontend, so it can't prove which stress labeller its weights
+    were trained on; an S2 adaptation refuses it before anything is pinned."""
+    man = json.loads((controls[0] / "checkpoints" / "manifest.json").read_text())
+    ckpt = controls[0] / "checkpoints" / man["generations"][-1]["file"]
+    run_dir = tmp_path / "adapt"
+    res = _run(manifests, run_dir, "adapt=bas_10", f"engine.init_from={ckpt}", "engine.max_steps=2", check=False)
+    assert res.returncode != 0 and "can't prove which stress labeller" in res.stderr
+    assert not (run_dir / "init_from.pt").exists()
