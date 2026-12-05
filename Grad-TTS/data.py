@@ -33,8 +33,9 @@ class TextMelDataset(torch.utils.data.Dataset):
         # Round 1-3: `.jsonl` manifests (packages/ro_tts_data in the dissertation repo) carry frozen
         # phonemes from the shared frontend; stress_mode is none | factorised | marks.
         # speaker_ids (R1-spk): speaker -> id (ro_tts_data.speakers.SpeakerMap.index); items then carry 'spk'.
-        # stress_labels (S2, research/26 A4): a loaded ro_tts_frontend.s2_labels.StressLabelStore; each row's
-        # factorised stress ids come from its A4 word labels (tokens unchanged). Every row must be in it.
+        # stress_labels (S2, research/26 A4 and A15): a loaded ro_tts_frontend.s2_labels.StressLabelStore; each
+        # row's factorised stress ids (0-3, 3 unknown) come from its A4′ word labels (tokens unchanged). Every row
+        # must be in it.
         self.manifest = str(filelist_path).endswith('.jsonl')
         if self.manifest:
             with open(filelist_path, encoding='utf-8') as fh:
@@ -52,7 +53,7 @@ class TextMelDataset(torch.utils.data.Dataset):
                 raise ValueError(f'{len(unknown)} speaker(s) of {filelist_path} are not in the speaker map')
         if stress_labels is not None:
             if not self.manifest or self.stress_mode != 'factorised':
-                raise ValueError('A4 stress labels need a .jsonl manifest and stress_mode factorised')
+                raise ValueError('A4′ stress labels need a .jsonl manifest and stress_mode factorised')
             stress_labels.check_manifest(self.filepaths_and_text)  # a missing utterance raises here
         self.stress_labels = stress_labels
         self.phonemizer = phonemizer

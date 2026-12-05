@@ -32,18 +32,20 @@ CRITERIA (fixed before the backend was first run):
   before a refused one are yielded and the ones after it are never encoded. Through ``ro_tts_infer.run.
   run_request``, a request with one good and one refused item writes one output and records one refusal in
   synth.json, without aborting; the good item's mel equals that of a request with it alone.
-- S2 on A4 labels (research/26 A4, added with contract/s2-labels): the ``round2_s2`` export above uses the
-  tests-only ``espeak_legacy`` hatch (espeak-ng's stress, as before A4). An export trained on a synthetic A4
-  sidecar records ``frontend.stress_labeller`` = the sidecar's ``{id, sha256, header}``; ``load`` refuses it
-  without a labeller, with a labeller whose RoLEX or tagger differs, with ``stress_labeller`` and the config
-  disagreeing (removed, or another sha256); a labeller is refused for an export without A4 labels. With the
+- S2 on A4′ labels (research/26 A4 and A15, added with contract/s2-labels, A4′ since contract/a4prime): the
+  ``round2_s2`` export above uses the tests-only ``espeak_legacy`` hatch (espeak-ng's stress, as before A4). An
+  export trained on a synthetic A4′ sidecar records ``frontend.stress_labeller`` = the sidecar's ``{id, sha256,
+  header}``; ``load`` refuses it without a labeller, with a labeller whose RoLEX, a4p-words id or espeak-ng
+  version differs, with ``stress_labeller`` and the config disagreeing (removed, or another sha256), and with a
+  3-row stress table; a labeller is refused for an export without A4′ labels. With the
   matching labeller, ``encode(text)`` gives exactly the tokens and stress ids the training dataset builds from
   the sidecar for the training rows (tokens equal to espeak-ng's path, stress ids following the labels), an
   oracle override still moves the target word's stress, and ``check_backend(..., check_stress=True)`` passes.
+  A15 b: a text with words the synthetic RoLEX lacks encodes them with the unknown id 3, and synthesises.
 - S2 is a speaker arm (research/26 §3.1: R1-spk plus stress ids; changed with contract/exit-codes, these exports
   were single-speaker before): both ``round2_s2`` exports train on one row of each of the 16 validation speakers at
   the arm's own ``n_spks`` (16, no override), so each export carries ``n_spks`` 16, the 16 ``speaker_ids`` and the
-  speaker map, and the A4 export also its ``frontend.stress_labeller``; ``check_backend`` passes on both with a
+  speaker map, and the A4′ export also its ``frontend.stress_labeller``; ``check_backend`` passes on both with a
   speaker, and the S2 synthesis tests name a speaker.
 """
 
@@ -513,13 +515,13 @@ def test_run_request_records_the_refusal_and_aborts_on_a_bug(tmp_path):
     assert not (tmp_path / "c" / "synth.json").exists()
 
 
-# --- S2 on A4 stress labels (research/26 A4) ----------------------------------------------------------------
+# --- S2 on A4′ stress labels (research/26 A4, A15) ----------------------------------------------------------
 
 
 @pytest.fixture(scope="module")
 def a4(tmp_path_factory):
-    """A round2_s2 export trained on a synthetic A4 sidecar: first-vowel RoLEX over the training rows and the
-    oracle text, the word tagger, no espeak-ng fallback (ro_tts_frontend.testing)."""
+    """A round2_s2 export trained on a synthetic A4′ sidecar: first-vowel RoLEX over the training rows and the
+    oracle text (ro_tts_frontend.testing; no tagger, no espeak-ng stress)."""
     from ro_tts_frontend.testing import first_vowel_rolex, write_test_sidecar
 
     root = tmp_path_factory.mktemp("round2_s2_a4")
@@ -531,11 +533,10 @@ def a4(tmp_path_factory):
     return {"export": path, "lex": lex, "rows": rows, "sidecar": sidecar, "sha": sha, "manifest": root / "manifests" / "train.jsonl"}
 
 
-def _labeller(lex, tagger=None):
+def _labeller(lex, phonemizer=None):
     from ro_tts_frontend.s2_labels import StressLabeller
-    from ro_tts_frontend.testing import WordTagger
 
-    return StressLabeller(lex, tagger or WordTagger())
+    return StressLabeller(lex, phonemizer=phonemizer)
 
 
 @needs_manifest
@@ -553,12 +554,12 @@ def test_a4_export_records_the_labeller(a4):
     speakers = sorted({r["speaker"] for r in a4["rows"]})
     assert raw["n_spks"] == 16 == raw["config"]["model"]["n_spks"] and raw["speaker_map"]["adapt_speaker"] is None
     assert raw["speaker_ids"] == {s: i for i, s in enumerate(speakers)}
-    assert raw["model"]["spk_emb.weight"].shape[0] == 16 and raw["model"]["encoder.stress_emb.weight"].shape[0] == 3
+    assert raw["model"]["spk_emb.weight"].shape[0] == 16 and raw["model"]["encoder.stress_emb.weight"].shape[0] == 4
 
 
 @needs_manifest
 def test_a4_export_refuses_a_missing_or_mismatched_labeller(a4, exports, tmp_path):
-    from ro_tts_frontend.testing import WordTagger, first_vowel_rolex
+    from ro_tts_frontend.testing import first_vowel_rolex
 
     path = a4["export"]
     with pytest.raises(ValueError, match="StressLabeller"):
@@ -567,12 +568,20 @@ def test_a4_export_refuses_a_missing_or_mismatched_labeller(a4, exports, tmp_pat
     with pytest.raises(ValueError, match="rolex_sha256"):
         GradTTSBackend(stress_labeller=_labeller(other)).load(path, device="cpu", dtype="float32")
 
-    class NewerTagger(WordTagger):
-        version = "2"
+    class OtherEspeak:  # another espeak-ng version than the export's sidecar header records (None)
+        @staticmethod
+        def version():
+            return (9, 9, 9)
 
-    with pytest.raises(ValueError, match="tagger_version"):
-        GradTTSBackend(stress_labeller=_labeller(a4["lex"], NewerTagger())).load(path, device="cpu", dtype="float32")
-    with pytest.raises(ValueError, match="not trained on A4"):  # espeak-ng stress: no labeller wanted
+    with pytest.raises(ValueError, match="espeak_version"):
+        GradTTSBackend(stress_labeller=_labeller(a4["lex"], OtherEspeak())).load(path, device="cpu", dtype="float32")
+    fe = torch.load(path, weights_only=True)["frontend"]
+    meta = fe["stress_labeller"]
+    other_words = meta | {"header": meta["header"] | {"a4p_words_id": "a4p-words/0@x"}}
+    patched = _patched(path, tmp_path / "w.pt", frontend=fe | {"stress_labeller": other_words})
+    with pytest.raises(ValueError, match="a4p_words_id"):
+        GradTTSBackend(stress_labeller=_labeller(a4["lex"])).load(patched, device="cpu", dtype="float32")
+    with pytest.raises(ValueError, match="not trained on A4′"):  # espeak-ng stress: no labeller wanted
         backend("round2_s2", stress_labeller=_labeller(a4["lex"])).load(
             exports["round2_s2"], device="cpu", dtype="float32"
         )
@@ -621,3 +630,29 @@ def test_a4_oracle_override_and_conformance(a4):
     summary = check_backend(lambda: GradTTSBackend(stress_labeller=_labeller(a4["lex"])), a4["export"], check_stress=True)
     assert summary["items"] == 3 and summary["speaker"] is not None  # a speaker-id export (research/26 §3.1)
 
+
+
+@needs_manifest
+def test_a4_unknown_words_get_id_3_and_synthesise(a4):
+    """A15 b: words the RoLEX can't stress (here OOV) encode with the unknown id 3, which the 4-row stress table
+    takes at inference without an error; an oracle target that is OOV keeps the oracle's stress, not 3."""
+    b = GradTTSBackend(stress_labeller=_labeller(a4["lex"]))
+    b.load(a4["export"], device="cpu", dtype="float32")
+    text = "Zuluma bapera tikalo parc."  # invented words: not in the synthetic RoLEX (parc is)
+    tokens, stress = b.encode(text)
+    assert len(tokens) == len(stress) and stress.count(3) >= 4 and max(stress) == 3
+    code = sorted(b.export.speaker_ids)[0]
+    (out,) = b.synthesise([SynthItem("u", text, speaker_id=b.export.speaker_row(code), speaker=code)], SAMPLING)
+    assert out.failure is None and np.isfinite(out.mel).all()
+    _, target = b.encode(text, (StressTarget("bapera", ("ba", "pe", "ra"), 2),))
+    assert target != stress and target.count(3) < stress.count(3) and 1 in target
+
+
+@needs_manifest
+def test_a_pre_a15_s2_export_is_refused(a4, tmp_path):
+    """A round2_s2 export with a 3-row stress table (before A15) is refused: its config no longer validates."""
+    raw = torch.load(a4["export"], weights_only=True)
+    cfg = raw["config"] | {"model": raw["config"]["model"] | {"n_stress": 3}}
+    old = _patched(a4["export"], tmp_path / "old.pt", config=cfg)
+    with pytest.raises(ValueError, match=r"needs \(stress_mode, n_stress\) = \('factorised', 4\)"):
+        GradTTSBackend(stress_labeller=_labeller(a4["lex"])).load(old, device="cpu", dtype="float32")

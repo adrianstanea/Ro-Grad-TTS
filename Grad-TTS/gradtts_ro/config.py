@@ -23,7 +23,9 @@ Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 ARMS = {
     "round1": ("none", 0),
     "round1_marks": ("marks", 0),
-    "round2_s2": ("factorised", 3),  # S2 = R1-spk plus factorised stress ids (research/26 §3.1)
+    # S2 = R1-spk plus factorised stress ids (research/26 §3.1); 4 ids since A15 b: 0 unstressed, 1 primary,
+    # 2 secondary, 3 unknown (the A4′ labels' homograph, OOV and alignment abstentions)
+    "round2_s2": ("factorised", 4),
     "round1_spk": ("none", 0),  # R1-spk (ADR 0019 D2): round1 plus speaker ids, research/collab/orch-a/10
 }
 # The arms that condition on speaker ids (n_spks > 1): R1-spk and S2, whose H2.1 control is R1-spk (research/26 §3.1).
@@ -49,15 +51,15 @@ class _Strict(BaseModel):
 
 
 class StressLabelsConfig(_Strict):
-    """``data.stress_labels``: the A4 labeller sidecar the S2 arm trains on (research/26 A4, ADR 0021 item 5),
-    written by ``ro_tts_frontend.stress_labels.write_stress_sidecar``; ``sha256`` is its content hash, checked
-    when the dataset loads it and recorded in the run identity as ``stress_labels_sha256``."""
+    """``data.stress_labels``: the A4′ labeller sidecar the S2 arm trains on (research/26 A4 and A15, ADR 0021
+    item 5 and its addendum; schema 3, built by ``python -m ro_tts_frontend.sidecar_build``); ``sha256`` is its
+    content hash, checked when the dataset loads it and recorded in the run identity as ``stress_labels_sha256``."""
 
     sidecar: Name
     sha256: Sha256
 
 
-# The escape hatch for tests and gates only: factorised stress ids from espeak-ng's own marks, as before A4.
+# The escape hatch for tests and gates only: factorised stress ids from espeak-ng's own marks (ids 0-2), as before A4.
 ESPEAK_LEGACY = "espeak_legacy"
 
 
@@ -75,7 +77,7 @@ class DataConfig(_Strict):
     win_length: Annotated[PosInt, _contract("win_length")]
     f_min: Annotated[NonNegInt, _contract("fmin")]
     f_max: Annotated[PosInt, _contract("fmax")]
-    stress_labels: StressLabelsConfig | None = Field(None, description="the A4 sidecar; required by factorised arms")
+    stress_labels: StressLabelsConfig | None = Field(None, description="the A4′ sidecar; required by factorised arms")
     stress_labels_source: Literal["espeak_legacy"] | None = Field(
         None,
         description="TESTS AND GATES ONLY: factorised stress from espeak-ng's marks (no sidecar); refused on any "
@@ -167,8 +169,8 @@ class TrainConfig(_Strict):
         return self
 
     def _check_stress_labels(self) -> None:
-        """A4: factorised stress needs the labeller sidecar (or, in tests and gates only, the espeak_legacy
-        hatch); the other stress modes have no stress ids, so they refuse both."""
+        """A4 and A15: factorised stress needs the A4′ labeller sidecar (or, in tests and gates only, the
+        espeak_legacy hatch); the other stress modes have no stress ids, so they refuse both."""
         d = self.data
         if d.stress_mode != "factorised":
             if d.stress_labels is not None or d.stress_labels_source is not None:
@@ -191,7 +193,7 @@ class TrainConfig(_Strict):
             )
 
     def identity_config(self) -> dict:
-        """The trajectory-shaping settings outside the engine (the engine hashes its own). The A4 sidecar enters
+        """The trajectory-shaping settings outside the engine (the engine hashes its own). The A4′ sidecar enters
         as ``stress_labels_sha256`` (its content, not where it lies)."""
         out = self.model_dump(mode="json", include={"model_name", "arm", "data", "model", "optim"})
         labels = out["data"].pop("stress_labels", None)

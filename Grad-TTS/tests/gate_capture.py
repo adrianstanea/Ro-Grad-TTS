@@ -175,8 +175,9 @@ def main():
         import train_engine
 
         if args.arm == "round2_s2":
-            # The reference loop (train_round1.py) takes espeak-ng's stress marks; S2 now trains on A4 labels
-            # (research/26 A4), so the gate compares through the tests-only espeak_legacy hatch (untracked run).
+            # The reference loop (train_round1.py) takes espeak-ng's stress marks; S2 now trains on A4′ labels
+            # (research/26 A4 and A15), so the gate compares through the tests-only espeak_legacy hatch (untracked
+            # run). Both sides build the 4-row stress table (params.py round2_s2: n_stress 4, as configs/ since A15).
             overrides = ["+data.stress_labels_source=espeak_legacy", *overrides]
         if args.arm in SPEAKER_ARMS:  # the map of the training manifest, which is also the validation set
             n_spks = manifest_speaker_map(args.manifests).n_rows

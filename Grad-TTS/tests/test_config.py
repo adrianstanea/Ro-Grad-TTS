@@ -18,7 +18,7 @@ import train_engine  # noqa: E402
 from gradtts_ro.config import ARMS  # noqa: E402
 
 
-# A4 (research/26): round2_s2 must name its stress-label sidecar (tests/test_s2_labels.py has the rules)
+# A4 and A15 (research/26): round2_s2 must name its A4′ stress-label sidecar (tests/test_s2_labels.py has the rules)
 S2_LABELS = {"round2_s2": ["data.stress_labels={sidecar:'/store/stress/labels.jsonl',sha256:'" + "0" * 64 + "'}"]}
 
 

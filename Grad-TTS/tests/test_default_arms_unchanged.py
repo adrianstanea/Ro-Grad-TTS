@@ -15,6 +15,11 @@ stress-id embedding table", so round2_s2 now builds the 16-row speaker embedding
 table. Its fingerprint changes by design; it was re-captured from this code in the bogdan/ro-tts-gradtts image.
 The round1 and round1_marks values are unchanged; round1_spk (built with a 16-speaker map) is pinned here too,
 with the value computed at the previous pin (Ro-Grad-TTS cf722d2), where round2_s2 was single-speaker.
+
+round2_s2 RE-CAPTURED again (research/26 A15 b, contract/a4prime): the stress table has 4 rows (0 unstressed,
+1 primary, 2 secondary, 3 unknown), so round2_s2's fingerprint changes by design (the zero-initialised table still
+draws its default normal init first, so later parameters move too). Re-captured from this code in
+bogdan/ro-tts-gradtts:latest (8d419e24a935) on staria, CPU; round1, round1_marks and round1_spk are unchanged.
 """
 
 import hashlib
@@ -38,8 +43,8 @@ SEED = 1
 EXPECTED = {  # computed from the pre-change code (see the module docstring)
     "round1": "b4423929a396f040ae6ad6b7807f3d366a6f500db0c6f46b50db2ccedd3e5038",
     "round1_marks": "b4423929a396f040ae6ad6b7807f3d366a6f500db0c6f46b50db2ccedd3e5038",
-    # re-captured (see the docstring); 128c6281... while S2 was single-speaker
-    "round2_s2": "6d056b1b4699a1102af1673c5ed83d1e6a0a48a2ea0316a87df10766dc4f5887",
+    # re-captured for A15 (4 stress rows); 6d056b1b... with 3 rows, 128c6281... while S2 was single-speaker
+    "round2_s2": "408c7e33e41888bfe73ee500140daee2ee7ebf1fc9d098fe49e8cfc1c5ef8a07",
     "round1_spk": "ecdec13d6aab0900037be3bf82357e7eb61b3f63e8a286841a3825d0fcb239bb",  # computed at cf722d2
 }
 ARMS = tuple(EXPECTED)
@@ -54,8 +59,8 @@ def fingerprint(model: torch.nn.Module) -> str:
     return h.hexdigest()
 
 
-# A4 (research/26): round2_s2 must name its stress-label sidecar. The model is built without reading it, so any
-# sidecar config gives the same initial weights (the expected values are unchanged).
+# A4 and A15 (research/26): round2_s2 must name its A4′ stress-label sidecar. The model is built without reading
+# it, so any sidecar config gives the same initial weights.
 S2_LABELS = {"round2_s2": ["data.stress_labels={sidecar:'/store/stress/labels.jsonl',sha256:'" + "0" * 64 + "'}"]}
 
 

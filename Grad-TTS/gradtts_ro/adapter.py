@@ -10,8 +10,8 @@ of the base's trained rows, for the adaptation speaker (research/collab/orch-a/1
 
 Adaptation bases come through the engine (``EngineConfig.init_from``, M0-M1 item d): ``check_init``
 refuses a base before anything is pinned, ``init_weights`` loads it (strict) into the fresh model.
-``export_state`` is the metadata every export carries (M0-M1 brief, "Export metadata"); an S2 run on A4 labels
-(research/26 A4) adds ``frontend.stress_labeller`` = ``{id, sha256, header}``: the sidecar header's labeller id,
+``export_state`` is the metadata every export carries (M0-M1 brief, "Export metadata"); an S2 run on A4′ labels
+(research/26 A4 and A15) adds ``frontend.stress_labeller`` = ``{id, sha256, header}``: the sidecar header's labeller id,
 the sidecar's sha256 and its full header, which an inference-time labeller must reproduce (``gradtts_ro.backend``).
 """
 
@@ -35,7 +35,7 @@ class GradTTSAdapter(TrainAdapter):
     def __init__(
         self, cfg: TrainConfig, speakers: SpeakerMap | None = None, stress_labels: StressLabelStore | None = None
     ):
-        """``stress_labels``: the loaded A4 sidecar of an S2 run (training); the backend builds the model without."""
+        """``stress_labels``: the loaded A4′ sidecar of an S2 run (training); the backend builds the model without."""
         if (speakers is None) != (cfg.model.n_spks == 1):
             raise ValueError(f"n_spks={cfg.model.n_spks} needs {'no ' if cfg.model.n_spks == 1 else 'a '}speaker map")
         want = cfg.data.stress_labels
@@ -72,7 +72,7 @@ class GradTTSAdapter(TrainAdapter):
         records its arm), one whose speaker-map presence doesn't fit this arm (a speaker arm needs one,
         the other arms refuse one), an adaptation (its own map has an adaptation speaker, or it was itself
         started from init_from), for a speaker arm, a base whose speakers differ from this run's map, and a base
-        whose A4 stress labeller isn't this run's (``ro_tts_frontend.s2_labels.check_base_labeller``): its export's
+        whose A4′ stress labeller isn't this run's (``ro_tts_frontend.s2_labels.check_base_labeller``): its export's
         ``frontend.stress_labeller`` presence must equal ``data.stress_labels`` being set and, when both exist, its
         sidecar sha256 and header must be this run's; an S2 run refuses a base that records no labeller (an engine
         checkpoint or bare weights, not an export)."""
@@ -121,7 +121,7 @@ class GradTTSAdapter(TrainAdapter):
         return dur + prior + diff, {"dur": dur, "prior": prior, "diff": diff}
 
     def export_state(self) -> dict:
-        """Merged into every export: frontend (with ``stress_labeller`` for an S2 run on A4 labels), mel contract
+        """Merged into every export: frontend (with ``stress_labeller`` for an S2 run on A4′ labels), mel contract
         and normalisation, ``n_spks``, and for the speaker arms the speaker map (``SpeakerMap.export_state()``, the
         adaptation's mean row included)."""
         frontend = {"name": FRONTEND_NAME, "version": FRONTEND_VERSION, "stress_mode": self.cfg.data.stress_mode}

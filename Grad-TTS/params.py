@@ -63,7 +63,7 @@ import os as _os
 _ARMS = {
     'round1': ('none', 0),          # baseline: stress marks removed, no stress input
     'round1_marks': ('marks', 0),   # arXiv:2603.24116 setup: marks kept as tokens
-    'round2_s2': ('factorised', 3), # Round 2 S2: zero-initialised stress embedding
+    'round2_s2': ('factorised', 4), # Round 2 S2: zero-initialised stress embedding, 4 ids (research/26 A15 b)
 }
 arm = _os.environ.get('GRADTTS_ARM')
 if arm and arm not in _ARMS:

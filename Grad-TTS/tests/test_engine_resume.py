@@ -5,8 +5,9 @@ stop after step 3 is mid-epoch and after step 5 the epoch boundary. Two uninterr
 must match bit for bit; each resumed run must match them bit for bit in every logged quantity and
 in the final weights. Two DataLoader workers exercise prefetching. Also: a changed identity is
 refused (A0), one MLflow run per run directory, adaptation from a base checkpoint (engine.init_from)
-with weights exported at fixed steps (engine.export_steps). The S2 arm trains on A4 labels (research/26 A4): a
-synthetic sidecar (``ro_tts_frontend.testing``) labels the 10 utterances.
+with weights exported at fixed steps (engine.export_steps). The S2 arm trains on A4′ labels (research/26 A4 and
+A15): a synthetic sidecar (``ro_tts_frontend.testing``) labels the 10 utterances. Its RoLEX covers only the words of
+the first 5, so the other utterances' new words are OOV and train on the unknown stress id 3 (4-row embedding).
 
 S2 is R1-spk plus stress ids (research/26 §3.1; changed with contract/exit-codes, these runs were single-speaker
 before): the 10 utterances hold 3 speakers, so ``model.n_spks=3`` and the training manifest is also the validation
@@ -47,12 +48,17 @@ def manifests(tmp_path_factory):
     from ro_tts_frontend.testing import first_vowel_rolex, write_test_sidecar
 
     parsed = [json.loads(r) for r in rows + adapt]
-    write_test_sidecar(parsed, d / "stress_labels.jsonl", first_vowel_rolex([r["text"] for r in parsed], d / "rolex"))
+    # RoLEX of the first 5 rows only: words new in the others are OOV -> stress id 3 (A15 b) in the runs below
+    lex = first_vowel_rolex([r["text"] for r in parsed[:5]], d / "rolex")
+    write_test_sidecar(parsed, d / "stress_labels.jsonl", lex)
+    from ro_tts_frontend.stress_labels import read_stress_sidecar
+
+    assert any(w.reason == "oov" for r in read_stress_sidecar(d / "stress_labels.jsonl")[1] for w in r.words)
     return d
 
 
 def _labels(manifests):
-    """The S2 sidecar override (research/26 A4) for the manifests' synthetic sidecar."""
+    """The S2 sidecar override (research/26 A4 and A15) for the manifests' synthetic sidecar."""
     path = manifests / "stress_labels.jsonl"
     return f"data.stress_labels={{sidecar:'{path}',sha256:'{hashlib.sha256(path.read_bytes()).hexdigest()}'}}"
 
@@ -128,8 +134,10 @@ def test_aa_controls_match_bitwise(controls):
     assert _same_weights(_final(a)["model"], _final(b)["model"])
     assert read_status(a).state == "finished"
     cfg = json.loads((a / "config.json").read_text())
-    assert cfg["arm"] == "round2_s2" and cfg["model"]["n_stress"] == 3 and cfg["engine"]["batch_size"] == 2
+    assert cfg["arm"] == "round2_s2" and cfg["model"]["n_stress"] == 4 and cfg["engine"]["batch_size"] == 2
     assert cfg["model"]["n_spks"] == N_SPK and len(cfg["speaker_map"]["speakers"]) == N_SPK
+    table = _final(a)["model"]["encoder.stress_emb.weight"]  # zero-initialised, 4 rows (A15 b)
+    assert table.shape[0] == 4 and table[3].abs().sum() > 0  # the unknown id was trained on, without an error
 
 
 def _sha(path):
@@ -151,7 +159,7 @@ def test_exports_carry_the_metadata(manifests, controls):  # M0-M1 brief, "Expor
         "name": "ro_tts_frontend",
         "version": FRONTEND_VERSION,
         "stress_mode": "factorised",
-        "stress_labeller": labels.export_state(),  # S2 on A4 labels: {id, sha256, header}
+        "stress_labeller": labels.export_state(),  # S2 on A4′ labels: {id, sha256, header}
     }
     assert export["mel_contract_sha256"] == CONTRACT_V1.sha256
     assert export["mel_normalisation"] == {"kind": "none", "mean": None, "std": None}
@@ -186,7 +194,7 @@ def test_resume_refuses_changed_identity(manifests, tmp_path):
 
 
 def test_invalid_config_is_refused_before_training(manifests, tmp_path):
-    res = _run(manifests, tmp_path / "run", "model.n_stress=0", check=False)  # round2_s2 needs 3
+    res = _run(manifests, tmp_path / "run", "model.n_stress=0", check=False)  # round2_s2 needs 4
     assert res.returncode != 0 and "arm round2_s2 needs" in res.stderr
     res = _run(manifests, tmp_path / "run", "+engine.typo=1", check=False)
     assert res.returncode != 0 and "Extra inputs are not permitted" in res.stderr
@@ -207,7 +215,7 @@ def test_mlflow_one_run_across_resume(manifests, tmp_path, monkeypatch):
     client = mlflow.tracking.MlflowClient(tracking_uri=uri)
     run = client.get_run(run_id)
     assert run.info.status == "FINISHED" and run.data.tags["arm"] == "round2_s2"
-    assert run.data.params["model.n_stress"] == "3" and run.data.params["engine.batch_size"] == "2"
+    assert run.data.params["model.n_stress"] == "4" and run.data.params["engine.batch_size"] == "2"
     exp = client.get_experiment(run.info.experiment_id)
     assert exp.name == "round2-gradtts" and run.info.run_name == "gradtts-round2_s2-seed3"
     assert [m.step for m in client.get_metric_history(run_id, "train/dur")] == list(range(1, STEPS + 1))

@@ -17,9 +17,10 @@ The engine (M0-M1) does the run plumbing: the resolved config (``resolved_config
 ``engine.export_steps`` and the final step (run_dir/exports/), and the adaptation base
 (``engine.init_from``: pinned at run_dir/init_from.pt, refused by ``GradTTSAdapter.check_init``,
 loaded by ``GradTTSAdapter.init_weights``; its sha256 is the identity's ``init_from_sha256``).
-S2 (round2_s2 = R1-spk plus stress ids, research/26 §3.1; A4): the speaker map as for round1_spk, and
-``data.stress_labels={sidecar:'<path>',sha256:'<hex>'}`` names the A4 labeller sidecar; the dataset reads it
-once (sha256 checked) and takes each utterance's stress ids from its labels.
+S2 (round2_s2 = R1-spk plus stress ids, research/26 §3.1; A4 and A15): the speaker map as for round1_spk, and
+``data.stress_labels={sidecar:'<path>',sha256:'<hex>'}`` names the A4′ labeller sidecar; the dataset reads it
+once (sha256 and the 4 stress ids against ``model.n_stress`` checked) and takes each utterance's stress ids from
+its labels.
 This replaces params.py/GRADTTS_ARM and train_round1.py for the Round arms; train_round1.py is kept
 only as the reference of the porting gate (tests/test_porting_gate.py).
 """
@@ -81,10 +82,15 @@ def speaker_map(cfg: TrainConfig, base_map: SpeakerMap | None = None) -> Speaker
 
 
 def stress_label_store(cfg: TrainConfig) -> StressLabelStore | None:
-    """S2 (research/26 A4): the A4 labeller sidecar, read once and checked against ``data.stress_labels.sha256``;
-    None for the other arms and the espeak_legacy test hatch."""
+    """S2 (research/26 A4 and A15): the A4′ labeller sidecar, read once and checked against
+    ``data.stress_labels.sha256`` and against ``model.n_stress`` (one embedding row per stress id, unknown
+    included); None for the other arms and the espeak_legacy test hatch."""
     s = cfg.data.stress_labels
-    return None if s is None else StressLabelStore.load(s.sidecar, s.sha256)
+    if s is None:
+        return None
+    store = StressLabelStore.load(s.sidecar, s.sha256)
+    store.check_n_stress(cfg.model.n_stress)
+    return store
 
 
 def build_dataset(
