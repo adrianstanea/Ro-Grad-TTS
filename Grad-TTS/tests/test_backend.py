@@ -796,7 +796,8 @@ def test_s5_refusals(s5, tmp_path, monkeypatch):
     )  # fmt: skip
     with pytest.raises(ValueError, match=r"needs \(stress_mode, n_stress\)"):
         GradTTSBackend(stress_labeller=_labeller(s5["lex"])).load(no_ids, device="cpu", dtype="float32")
-    dropped = _patched(path, tmp_path / "nodp.pt", config=cfg | {"model": {k: v for k, v in cfg["model"].items() if k != "dp_stress"}})
+    model_cfg = {k: v for k, v in cfg["model"].items() if k != "dp_stress"}
+    dropped = _patched(path, tmp_path / "nodp.pt", config=cfg | {"model": model_cfg})
     with pytest.raises(ValueError, match="needs model.dp_stress"):
         GradTTSBackend(stress_labeller=_labeller(s5["lex"])).load(dropped, device="cpu", dtype="float32")
 

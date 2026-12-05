@@ -35,6 +35,7 @@ from ro_tts_train.init_from import weights_of
 
 FRONTEND_NAME = "ro_tts_frontend"
 DP_STRESS_SEED_SALT = "ro-tts/s5/dp_stress"
+MEL_NORMALISATION = MelNormalisation(kind="none")  # Grad-TTS trains on the contract mels as they are
 
 
 def dp_stress_seed(seed: int) -> int:
@@ -42,14 +43,14 @@ def dp_stress_seed(seed: int) -> int:
     forks): the first 8 bytes of sha256("ro-tts/s5/dp_stress/<seed>"), big-endian, as a 63-bit integer."""
     digest = hashlib.sha256(f"{DP_STRESS_SEED_SALT}/{seed}".encode()).digest()
     return int.from_bytes(digest[:8], "big") >> 1
-MEL_NORMALISATION = MelNormalisation(kind="none")  # Grad-TTS trains on the contract mels as they are
 
 
 class GradTTSAdapter(TrainAdapter):
     def __init__(
         self, cfg: TrainConfig, speakers: SpeakerMap | None = None, stress_labels: StressLabelStore | None = None
     ):
-        """``stress_labels``: the loaded A4′ sidecar of an S2 run (training); the backend builds the model without."""
+        """``stress_labels``: the loaded A4′ sidecar of an S2 or S5 run (training); the backend builds the model
+        without."""
         if (speakers is None) != (cfg.model.n_spks == 1):
             raise ValueError(f"n_spks={cfg.model.n_spks} needs {'no ' if cfg.model.n_spks == 1 else 'a '}speaker map")
         want = cfg.data.stress_labels

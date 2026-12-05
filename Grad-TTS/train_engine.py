@@ -1,6 +1,6 @@
 """Grad-TTS training on the shared accelerate engine (ro_tts_train.Engine; ADR 0017, ADR 0013).
 
-    python train_engine.py experiment=round1 seed=1               # round1 | round1_marks | round2_s2 | round1_spk | round2_s5
+    python train_engine.py experiment=round1 seed=1  # round1 | round1_marks | round2_s2 | round1_spk | round2_s5
     python train_engine.py experiment=round1 seed=1 compile=eager # no torch.compile (tests, porting gate)
     python train_engine.py experiment=round1 adapt=bas_10 engine.init_from=/store/runs/.../exports/step-*.pt
     python train_engine.py experiment=round1 adapt=bas_10 engine.init_from=<finished base run dir> \

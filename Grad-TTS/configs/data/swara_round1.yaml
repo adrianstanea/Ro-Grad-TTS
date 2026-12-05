@@ -3,8 +3,8 @@ manifest_dir: /store/manifests/swara1-round1-f30751f
 train_split: train
 val_split: val  # speaker arms check that every validation speaker is in the map
 stress_mode: none
-# A4 and A15 (research/26, ADR 0021 item 5): the S2 and S5 arms (round2_s2, round2_s5: stress_mode factorised) require the
-# labeller sidecar,
+# A4 and A15 (research/26, ADR 0021 item 5): the S2 and S5 arms (round2_s2, round2_s5: stress_mode factorised)
+# require the A4′ labeller sidecar,
 #   data.stress_labels={sidecar:'<path>',sha256:'<hex>'}
 # and every other arm refuses one. Unset, the key is left out of the resolved config and the run identity.
 stress_labels: null

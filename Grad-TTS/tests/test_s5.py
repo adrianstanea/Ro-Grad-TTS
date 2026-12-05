@@ -7,11 +7,11 @@ unstressed, 1 primary, 2 secondary, 3 unknown, the same 4 as S2's; the first ver
 pin 3b593a3) had 3. P0 (every existing arm unchanged) is tests/test_s5_unchanged.py; P5 (inference) is in
 tests/test_backend.py; P4 (V100) is not a CPU gate.
 
-- **P1, zero init = R1-spk at step 0.** Built after the same ``set_seed`` with the same speaker map: S5's
-  ``state_dict`` is R1-spk's (same keys in the same order, same bytes) plus exactly ``encoder.proj_w.conv_1_extra``
-  (zero, (filter_channels_dp, 64, kernel)) and ``encoder.dp_stress_emb.weight`` ((4, 64), nonzero, drawn from the
-  derived seed); the global RNG state after building is the same. Full size, train mode, the same batch and seeds
-  (S5's with stress ids 0-3, unknown included): the three losses, every shared gradient and the RNG state afterwards are bitwise
+- **P1, zero init = R1-spk at step 0.** Built after the same ``set_seed`` with the same speaker map: S5's ``state_dict``
+  is R1-spk's (same keys in the same order, same bytes) plus exactly ``encoder.proj_w.conv_1_extra`` (zero,
+  (filter_channels_dp, 64, kernel)) and ``encoder.dp_stress_emb.weight`` ((4, 64), nonzero, drawn from the derived
+  seed); the global RNG state after building is the same. Full size, train mode, the same batch and seeds (S5's with
+  stress ids 0-3, unknown included): the three losses, every shared gradient and the RNG state afterwards are bitwise
   equal (``torch.equal``). Eval-mode synthesis with a generator: encoder output, decoder output and alignment are
   bitwise equal. Every id reaches the duration predictor: with the DP's extra weights set nonzero, the 4 constant id
   sequences 0, 1, 2, 3 give 4 different ``logw`` (the unknown id 3 is its own row, not dropped or folded into another).
@@ -28,11 +28,11 @@ tests/test_backend.py; P4 (V100) is not a CPU gate.
   of the manifest's utterances. ``train_engine.stress_label_store`` checks the sidecar's 4 ids against the DP
   embedding's ``n`` (``StressLabelStore.check_n_stress``): accepted for S5 (``n_stress`` 0, ``dp_stress.n`` 4), refused
   for a 3-row DP embedding.
-- **Config**: round2_s5 equals round1_spk except arm, stress mode, ``dp_stress``, the sidecar, the MLflow
-  experiment and the run names; the derived embedding seed depends on the run seed. Refused: round2_s5 without a
-  sidecar, without ``dp_stress``, with ``n_stress`` 4, with one speaker, with ``stress_mode`` none, ``dp_stress`` on
-  another arm, ``n`` other than 4 (3, the pre-A15 value, included), ``dim`` 0, unknown keys; the espeak_legacy hatch rules are S2's (refused on a
-  tracked run, exclusive with the sidecar). The resolved config and the identity record ``dp_stress``.
+- **Config**: round2_s5 equals round1_spk except arm, stress mode, ``dp_stress``, the sidecar, the MLflow experiment and
+  the run names; the derived embedding seed depends on the run seed. Refused: round2_s5 without a sidecar, without
+  ``dp_stress``, with ``n_stress`` 4, with one speaker, with ``stress_mode`` none, ``dp_stress`` on another arm, ``n``
+  other than 4 (3, the pre-A15 value, included), ``dim`` 0, unknown keys; the espeak_legacy hatch rules are S2's
+  (refused on a tracked run, exclusive with the sidecar). The resolved config and the identity record ``dp_stress``.
 - **Model refusals** (part of P5): an S5 encoder refuses a forward without stress ids and refuses ids for the
   encoder itself; a non-S5 encoder refuses duration-predictor ids; the DP refuses extra channels it doesn't have
   and missing ones.
