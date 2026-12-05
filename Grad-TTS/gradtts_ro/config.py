@@ -107,12 +107,13 @@ class DataConfig(_Strict):
 
 
 class DPStressConfig(_Strict):
-    """``model.dp_stress`` (S5, research/35 §2): ``nn.Embedding(n, dim)`` of the per-token stress ids (0 none,
-    1 primary, 2 secondary), concatenated to the duration predictor's detached input through ``dim`` zero-initialised
-    extra input channels of its first layer. The embedding is drawn from a seed derived from the run seed
-    (``gradtts_ro.adapter.dp_stress_seed``) without touching the global RNG."""
+    """``model.dp_stress`` (S5, research/35 §2): ``nn.Embedding(n, dim)`` of the per-token stress ids, the same 4 as
+    S2's since research/26 A15 (b) (0 unstressed, 1 primary, 2 secondary, 3 unknown), concatenated to the duration
+    predictor's detached input through ``dim`` zero-initialised extra input channels of its first layer. The embedding
+    is drawn from a seed derived from the run seed (``gradtts_ro.adapter.dp_stress_seed``) without touching the
+    global RNG."""
 
-    n: Literal[3]
+    n: Literal[4]
     dim: PosInt
 
 
@@ -147,8 +148,14 @@ class ModelConfig(_Strict):
     @property
     def needs_stress_ids(self) -> bool:
         """Whether the model takes per-token stress ids: S2 (``n_stress > 0``, into the phoneme embedding) or S5
-        (``dp_stress``, into the duration predictor only). Both take them from the A4 sidecar."""
+        (``dp_stress``, into the duration predictor only). Both take them from the A4′ sidecar."""
         return self.n_stress > 0 or self.dp_stress is not None
+
+    @property
+    def n_stress_ids(self) -> int:
+        """The rows of the model's stress embedding, which the A4′ sidecar's or labeller's ids must fit
+        (``check_n_stress``): ``dp_stress.n`` for S5 (whose encoder has ``n_stress`` 0), else ``n_stress``."""
+        return self.n_stress if self.dp_stress is None else self.dp_stress.n
 
 
 class OptimConfig(_Strict):

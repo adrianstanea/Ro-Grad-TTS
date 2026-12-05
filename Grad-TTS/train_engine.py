@@ -19,8 +19,9 @@ The engine (M0-M1) does the run plumbing: the resolved config (``resolved_config
 loaded by ``GradTTSAdapter.init_weights``; its sha256 is the identity's ``init_from_sha256``).
 S2 (round2_s2 = R1-spk plus stress ids, research/26 §3.1; A4 and A15): the speaker map as for round1_spk, and
 ``data.stress_labels={sidecar:'<path>',sha256:'<hex>'}`` names the A4′ labeller sidecar; the dataset reads it
-once (sha256 and the 4 stress ids against ``model.n_stress`` checked) and takes each utterance's stress ids from
-its labels.
+once (sha256 and the 4 stress ids against ``model.n_stress_ids`` checked) and takes each utterance's stress ids from
+its labels. S5 (round2_s5 = R1-spk plus stress ids into the duration predictor only, research/35 §2) reads the same
+sidecar; its ids fit the DP embedding (``dp_stress.n``), not ``n_stress`` (0).
 This replaces params.py/GRADTTS_ARM and train_round1.py for the Round arms; train_round1.py is kept
 only as the reference of the porting gate (tests/test_porting_gate.py).
 """
@@ -83,13 +84,13 @@ def speaker_map(cfg: TrainConfig, base_map: SpeakerMap | None = None) -> Speaker
 
 def stress_label_store(cfg: TrainConfig) -> StressLabelStore | None:
     """S2 (research/26 A4 and A15): the A4′ labeller sidecar, read once and checked against
-    ``data.stress_labels.sha256`` and against ``model.n_stress`` (one embedding row per stress id, unknown
-    included); None for the other arms and the espeak_legacy test hatch."""
+    ``data.stress_labels.sha256`` and against ``model.n_stress_ids`` (one embedding row per stress id, unknown
+    included: S2's ``n_stress``, S5's ``dp_stress.n``); None for the other arms and the espeak_legacy test hatch."""
     s = cfg.data.stress_labels
     if s is None:
         return None
     store = StressLabelStore.load(s.sidecar, s.sha256)
-    store.check_n_stress(cfg.model.n_stress)
+    store.check_n_stress(cfg.model.n_stress_ids)  # S5: the DP embedding's rows (dp_stress.n), S2: n_stress
     return store
 
 

@@ -16,7 +16,7 @@ the sidecar's sha256 and its full header, which an inference-time labeller must 
 
 S5 (``model.dp_stress``, research/35 §2): the model gets ``dp_stress=(n, dim, dp_stress_seed(seed))``; its stress
 embedding is drawn from that derived seed without touching the global RNG, so every other weight is R1-spk's. The
-data path, the export metadata and the adaptation checks are S2's (the A4 sidecar).
+data path, the export metadata and the adaptation checks are S2's (the A4′ sidecar, 4 ids).
 """
 
 import hashlib
