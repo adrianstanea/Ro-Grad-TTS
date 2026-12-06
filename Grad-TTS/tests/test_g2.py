@@ -154,7 +154,15 @@ G2A_CASES = ((16, 3), (16, 1), (1, 3), (1, 1))  # (n_spks, batch)
 G2A_INIT_SEED = 20261206
 G2A_SEEDS = (11, 12)
 G2A_NFES = (4, 10)
-G2A_SHA256: dict = {}
+# computed by `python tests/test_g2.py g2a` (bitwise equality to Matcha asserted first, every case) against the
+# reference at blob 07834c3f, in bogdan/ro-tts-gradtts:latest on staria, CPU, 2026-12-06 (log
+# /home/staria/bogdan/verify/g2v-dev-logs/t2.log, a development tree; re-checked in the fresh archive tree)
+G2A_SHA256 = {
+    (16, 3): "badca73da1503b7efc4ededbac21a6983efd962467045901d203a68e48b08ed5",
+    (16, 1): "e11b30ef999ce268f6303e3ca167945708004cb78bd30e6590d6d0f20fa4181c",
+    (1, 3): "e475d843c16abf7508456a7ae9d8be1ef70a99f3c016b05f596a0391b307e043",
+    (1, 1): "7168f2583fc9ad20793f24018d8df885e46e24112b3109f0093c7c839f0cc9e3",
+}
 
 
 def _sha_tensors(named: dict) -> str:
