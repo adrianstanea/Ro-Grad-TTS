@@ -43,7 +43,7 @@ the start ``x_start = mu + eps`` and sampled with forward Euler over ``linspace(
   models (the same weights at the same seed) start from the same tensor, on the model and through
   ``GradTTSBackend`` on a G2 export built from an R1-spk export (the same weights, the G2 config). (iii) A synthesis
   (model and backend) leaves the global RNG state unchanged. (iv) Refusals: under cfm, ``dpmpp_2m``, ``dpmpp_3m``
-  and ``ml_sde`` (model and backend, the backend before any item is synthesised) and ``stoc=True``.
+  and ``ml_sde`` (model and backend, the backend before its model is called) and ``stoc=True``.
 - **Config.** round3_g2 is round1_spk except arm, run name, ``engine.run_dir``/``run_uid``/``experiment`` and the
   block, which enters the resolved config and the identity. Refused: the block on another arm, round3_g2 without
   it, ``name`` other than cfm, ``sigma_min`` outside (0, 1), a round3_g2 ``sigma_min`` other than 1e-4, an unknown
@@ -688,7 +688,7 @@ def test_g2c_backend_start_state_is_r1spks(exports):
 def test_g2_trains_through_the_engine_and_synthesises(tmp_path):
     """round3_g2 end to end on the CPU: 2 engine steps write an export whose config records the block; the decoder
     moved from its init; the logged decoder loss is ``cfm_loss`` (finite), never ``diff``/``diff_loss``;
-    check_backend passes at NFE 4 and 10; the backend refuses a G1 solver before synthesising anything."""
+    check_backend passes at NFE 4 and 10; the backend refuses a G1 solver before calling the model."""
     from accelerate.utils import set_seed
     from gradtts_ro.backend import SPEAKER_STATE_KEYS
     from gradtts_ro.config import TrainConfig

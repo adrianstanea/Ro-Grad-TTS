@@ -49,8 +49,8 @@
   ``temperature`` divides the terminal noise, ``z = mu_y + eps / temperature`` (upstream Grad-TTS), eps from the
   item's generator; ML-SDE draws its per-step noise from that generator too. ``length_scale`` is 1, as in training.
   A G2 export (its config sets ``model.objective``, docs/collab/contract/G2-brief.md) samples with ``native``/``euler``
-  only, both the CFM forward Euler from the same ``z``; the G1 solvers are refused before any item is synthesised
-  (``check_objective_solver``);
+  only, both the CFM forward Euler from the same ``z``; the G1 solvers are refused (``check_objective_solver``, a
+  ValueError that aborts the request) before the model is called;
 - output: the decoder mel, float32 ``(80, T)``. Grad-TTS trains on the contract log-mels as they are
   (``mel_normalisation`` kind ``none``; tests/test_mel_contract.py checks the training extractor against
   ``CONTRACT_V1``), so nothing is undone.
@@ -248,7 +248,6 @@ class GradTTSBackend:
         if self.model is None:
             raise RuntimeError("load() an export first")
         check_sampling(sampling)
-        check_objective_solver(self.cfg, sampling)
         for item in items:  # each item is validated in full before it is synthesised
             row, enc = self._prepare(item)
             yield self._one(item, row, enc, sampling)
@@ -266,6 +265,7 @@ class GradTTSBackend:
         self, item: SynthItem, row: int | None, enc: tuple[list[int], list[int]], sampling: SamplingSpec
     ) -> SynthOutput:
         tokens, stress = enc
+        check_objective_solver(self.cfg, sampling)  # G2: before the model is called, for every item
         if not tokens:
             return SynthOutput(item.item_id, np.zeros((80, 0), np.float32), None, 0, failure="empty")
         if self.cfg.model.dp_stress is not None and (stress is None or len(stress) != len(tokens)):
