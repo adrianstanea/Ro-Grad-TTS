@@ -182,6 +182,9 @@ def main(cfg: DictConfig) -> None:
     engine = build_engine(validate(cfg))
     result = engine.fit()
     print(f"[train_engine] {result} at step {engine.step}")
+    # One run per process (the queue, ro_tts_run). Under a Hydra `-m` multirun this SystemExit, a 0 included, is not
+    # caught as a job failure: it ends the whole sweep after the first job. Sweeps go through the queue instead
+    # (audit nit N6).
     sys.exit(exit_code(result))
 
 

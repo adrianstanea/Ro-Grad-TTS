@@ -282,8 +282,15 @@ def test_adaptation_starts_from_base_weights_and_keeps_steps(manifests, controls
     assert _same_weights(got, want)  # every other tensor, the stress table included
     ds = train_engine.build_dataset(cfg, speakers)
     assert {int(ds[i]["spk"]) for i in range(len(ds))} == {N_SPK}  # every adaptation utterance gets the mean row
+    # The run itself started from the base (audit nit N5; the checks above call init_weights directly). Two Adam
+    # steps at lr 1e-4 move a weight by about 2e-4, so the step-2 export stays within 1e-2 of the base everywhere,
+    # while a random init is further than that from it: a run that skipped init_from fails here.
+    trained = torch.load(run_dir / "exports" / kept[0], weights_only=True)["model"]
+    assert cfg.optim.lr == 1e-4 and trained.keys() == got.keys() | {"spk_emb.weight"}
+    drift = {k: (trained[k].float() - got[k].float()).abs().max().item() for k in got if got[k].is_floating_point()}
+    assert max(drift.values()) < 1e-2, max(drift.items(), key=lambda kv: kv[1])
     fresh = GradTTSAdapter(cfg, speakers=speakers).build_model().state_dict()  # a random init is not the base
-    assert not torch.equal(fresh["encoder.emb.weight"], got["encoder.emb.weight"])
+    assert (fresh["encoder.emb.weight"] - got["encoder.emb.weight"]).abs().max().item() > 1e-2
     assert cfg.engine.batch_size == 4 and cfg.engine.export_steps == (120, 400, 1000, 4000)
 
 
