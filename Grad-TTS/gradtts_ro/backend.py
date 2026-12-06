@@ -73,7 +73,7 @@ from ro_tts_infer.export import Export, read_export
 SUPPORTED_FRONTEND = (FRONTEND_NAME, "ro-frontend-1")
 STRESS_MODES = frozenset({"none", "marks", "factorised"})
 # native = euler = the upstream sampler (Euler steps, stoc=False); the others: G1 (gradtts_ro.model.samplers)
-SOLVERS = frozenset({"native", *samplers.SOLVERS})
+SOLVERS = frozenset({"native", "euler", *samplers.SOLVERS})
 SPEAKER_STATE_KEYS = ("speaker_map", "speaker_map_sha256")  # train_engine.py adds them to the resolved config
 
 
@@ -83,8 +83,8 @@ def check_sampling(sampling: SamplingSpec) -> None:
         raise ValueError(f"solver {sampling.solver!r} is not supported; Grad-TTS samples with {sorted(SOLVERS)}")
     if sampling.nfe is None:
         raise ValueError("Grad-TTS needs an explicit nfe (n_timesteps)")
-    if sampling.nfe < samplers.DPM_ORDERS.get(sampling.solver, 1):
-        raise ValueError(f"{sampling.solver} needs nfe >= its order; got {sampling.nfe}")
+    if sampling.nfe < (least := samplers.min_nfe(sampling.solver)):
+        raise ValueError(f"solver {sampling.solver} needs nfe >= {least}; got {sampling.nfe}")
     if sampling.temperature is None or sampling.temperature <= 0:
         raise ValueError(f"Grad-TTS divides the noise by temperature: it must be > 0, got {sampling.temperature}")
     unused = [k for k in ("cfg_strength", "sway_coef", "top_k", "top_p") if getattr(sampling, k) is not None]

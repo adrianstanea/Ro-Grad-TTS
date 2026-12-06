@@ -38,7 +38,12 @@ DPM_SOLVER_COMMIT = "52bc3fbcd5de56d60917b826b15d2b69460fc2fa"  # LuChengTHU/dpm
 SPEECH_BACKBONES_COMMIT = "7782c7a223dd25df47b4538698ee9756774e2924"  # huawei-noah/Speech-Backbones, DiffVC/
 T_START, T_END = 1.0, 1e-3
 DPM_ORDERS = {"dpmpp_2m": 2, "dpmpp_3m": 3}
-SOLVERS = frozenset({"euler", "ml_sde", *DPM_ORDERS})  # euler: Diffusion.reverse_diffusion, the upstream sampler
+SOLVERS = frozenset({"ml_sde", *DPM_ORDERS})  # Diffusion.forward runs "euler" (upstream) itself, these through sample
+
+
+def min_nfe(solver: str) -> int:
+    """The least NFE ``solver`` runs with: a multistep solver's order, else 1."""
+    return DPM_ORDERS.get(solver, 1)
 
 
 class LinearVP:
@@ -134,6 +139,8 @@ def dpm_solver_pp(score, y, steps: int, order: int, ns: LinearVP, t_start: float
 def ml_sde(score, y, mask, steps: int, ns: LinearVP, draw_noise, t_start: float = T_START, t_end: float = T_END):
     """The DiffVC maximum-likelihood SDE solver (``mode='ml'``) in ``Y``, ``steps`` model calls and ``steps`` noise
     draws (``draw_noise()``: a standard normal tensor shaped like ``y``) from ``t_start`` to ``t_end``."""
+    if steps < 1:
+        raise ValueError(f"ML-SDE needs nfe >= 1; got {steps}")
     beta_min, beta_max = ns.beta_0, ns.beta_1
 
     def get_beta(t):
@@ -173,7 +180,7 @@ def ml_sde(score, y, mask, steps: int, ns: LinearVP, draw_noise, t_start: float 
 
 
 def sample(diffusion, solver: str, z, mask, mu, nfe: int, spk=None, generator=None):
-    """The decoder output for ``solver`` (one of ``DPM_ORDERS`` or ``ml_sde``) from the terminal sample ``z``, with
+    """The decoder output for ``solver`` (one of ``SOLVERS``) from the terminal sample ``z``, with
     ``diffusion``'s estimator and beta schedule. ``generator``: ML-SDE's per-step noise is drawn from it on the CPU in
     float32 (as ``GradTTS.forward`` draws ``z``); None draws ``randn_like`` from the global RNG, as upstream."""
     ns = LinearVP(diffusion.beta_min, diffusion.beta_max)
@@ -193,5 +200,5 @@ def sample(diffusion, solver: str, z, mask, mu, nfe: int, spk=None, generator=No
 
         y = ml_sde(score, y, mask, nfe, ns, draw_noise)
     else:
-        raise ValueError(f"unknown solver {solver!r}; expected one of {sorted(SOLVERS)}")
+        raise ValueError(f"unknown solver {solver!r}; expected 'euler' or one of {sorted(SOLVERS)}")
     return (mu + y) * mask

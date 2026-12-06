@@ -35,7 +35,6 @@ that file): until it does, these tests build the spec with ``model_copy(update=.
 """
 
 import math
-import os
 import sys
 from pathlib import Path
 
@@ -53,13 +52,15 @@ from gradtts_ro.model.samplers import LinearVP, dpm_solver_pp, ml_sde  # noqa: E
 from ro_tts_infer.backend import item_seed  # noqa: E402
 from ro_tts_infer.contracts import SamplingSpec, SynthItem  # noqa: E402
 from ro_tts_infer.testing import check_backend  # noqa: E402
+from test_backend import _inputs, make_export, needs_manifest, tiny_model, train_engine  # noqa: E402
 
-BETA_MIN, BETA_MAX = 0.05, 20.0  # configs/model/gradtts.yaml
+_MODEL = train_engine.load_config(["experiment=round1"]).model
+BETA_MIN, BETA_MAX = _MODEL.beta_min, _MODEL.beta_max  # the trained model's schedule (0.05, 20)
 TAU = 1.5  # research/26 A9 h
-NEW_SOLVERS = ("dpmpp_2m", "dpmpp_3m", "ml_sde")
+NEW_SOLVERS = tuple(sorted(samplers.SOLVERS))  # dpmpp_2m, dpmpp_3m, ml_sde
 ALL_SOLVERS = ("native", "euler", *NEW_SOLVERS)
 NFES = (4, 10, 25, 50)
-ORDER = {"dpmpp_2m": 2, "dpmpp_3m": 3}
+ORDER = samplers.DPM_ORDERS
 
 
 # --- G1a: the analytic Gaussian toy ---------------------------------------------------------------------------
@@ -111,8 +112,9 @@ def loglog_slope(nfes, errors):
 
 
 # RESULT (2026-12-06, first run, before any change to the solver or the toy): FAILS for both orders. fp64 errors at
-# NFE 10/25/50: 2M 1.415e-1/4.015e-2/1.135e-2 (slope -1.56), 3M 1.668e-1/6.050e-2/1.579e-2 (slope -1.45); fp32 at
-# NFE 50 the same to 4 digits. The port equals upstream dpm_solver_pytorch.py at 52bc3fbcd5 bit for bit in fp32 (NFE
+# NFE 10/25/50: 2M 1.415e-1/4.015e-2/1.135e-2 (slope -1.56: within ±0.5 of -2, but the NFE-50 error is 100x the
+# bound), 3M 1.668e-1/6.050e-2/1.579e-2 (slope -1.45: outside ±0.5 of -3, and the NFE-50 bound fails); fp32 at NFE
+# 50 the same to 4 digits. The port equals upstream dpm_solver_pytorch.py at 52bc3fbcd5 bit for bit in fp32 (NFE
 # 3-50, both orders, checked outside this suite against the upstream file), so this is the solver itself: with the
 # upstream default time-uniform steps on Grad-TTS's schedule over [1e-3, 1], the last step spans 3.8/2.9/2.3 in
 # lambda at NFE 10/25/50 and the nominal order only shows from about NFE 100 (2M) and 200 (3M) (diagnostic below).
@@ -218,14 +220,7 @@ def test_g1a_ml_sde_equals_the_diffvc_recursion(nfe, t_end):
 # --- G0, G1c: the model and the backend ------------------------------------------------------------------------
 
 
-def _inputs():
-    x = torch.tensor([[5, 179, 40, 179, 61, 179, 12, 179, 70]], dtype=torch.long)
-    return x, torch.tensor([x.shape[1]])
-
-
 def test_g0_forward_with_solver_euler_is_the_default():
-    from test_backend import tiny_model
-
     torch.manual_seed(0)
     model = tiny_model()
     x, x_lengths = _inputs()
@@ -244,8 +239,6 @@ def test_g0_forward_with_solver_euler_is_the_default():
 @pytest.mark.parametrize("solver", NEW_SOLVERS)
 @pytest.mark.parametrize("nfe", NFES)
 def test_every_solver_runs_at_every_nfe_and_leaves_the_global_rng_alone(solver, nfe):
-    from test_backend import tiny_model
-
     torch.manual_seed(0)
     model = tiny_model()
     x, x_lengths = _inputs()
@@ -258,8 +251,6 @@ def test_every_solver_runs_at_every_nfe_and_leaves_the_global_rng_alone(solver, 
 
 def test_solvers_start_from_the_euler_terminal_noise(monkeypatch):
     """Every solver gets the same z (= mu_y + eps / temperature from the item generator) as Euler."""
-    from test_backend import tiny_model
-
     torch.manual_seed(0)
     model = tiny_model()
     x, x_lengths = _inputs()
@@ -289,8 +280,6 @@ def test_solvers_start_from_the_euler_terminal_noise(monkeypatch):
 
 
 def test_refusals():
-    from test_backend import tiny_model
-
     model = tiny_model()
     x, x_lengths = _inputs()
     with pytest.raises(ValueError, match="solver"):
@@ -299,6 +288,10 @@ def test_refusals():
         model(x, x_lengths, n_timesteps=4, solver="dpmpp_2m", stoc=True)
     with pytest.raises(ValueError, match="order"):
         model(x, x_lengths, n_timesteps=2, solver="dpmpp_3m")
+    with pytest.raises(ValueError, match="nfe >= 1"):  # code review: was a ZeroDivisionError
+        model(x, x_lengths, n_timesteps=0, solver="ml_sde")
+    with pytest.raises(ValueError, match="nfe >= 3"):
+        check_sampling(SamplingSpec(seed=1, nfe=2, temperature=1.0).model_copy(update={"solver": "dpmpp_3m"}))
     for bad in ("dpm2", "dpm3", "ml-sde"):
         with pytest.raises(ValueError, match="not supported"):
             check_sampling(SamplingSpec(seed=1, nfe=4, temperature=1.0).model_copy(update={"solver": bad}))
@@ -306,15 +299,11 @@ def test_refusals():
         check_sampling(SamplingSpec(seed=1, nfe=4, temperature=1.0).model_copy(update={"solver": good}))
 
 
-VAL = Path(os.environ.get("ROUND1_MANIFEST", "/store/manifests/swara1-round1-f30751f/val.jsonl"))
-needs_manifest = pytest.mark.skipif(not VAL.exists(), reason="round1 manifest not mounted")
 G1C_ARMS = ("round1", "round1_spk")
 
 
 @pytest.fixture(scope="module")
 def g1_exports(tmp_path_factory):
-    from test_backend import make_export
-
     return {arm: make_export(tmp_path_factory.mktemp(f"g1-{arm}"), arm) for arm in G1C_ARMS}
 
 
@@ -342,7 +331,7 @@ def test_g1c_backend_mel_is_the_item_seeded_forward(g1_exports, arm):
     mels = {}
     for solver in ALL_SOLVERS:
         (out,) = b.synthesise([item], sampling(solver, nfe=10))
-        kwargs = {} if solver == "native" else {"solver": "euler" if solver == "euler" else solver}
+        kwargs = {} if solver == "native" else {"solver": solver}
         _, y, _ = b.model(
             torch.tensor([tokens]), torch.tensor([len(tokens)]), n_timesteps=10, temperature=TAU,
             spk=None if row is None else torch.tensor([row]), stress=torch.tensor([stress]),

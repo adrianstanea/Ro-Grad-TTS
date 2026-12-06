@@ -282,8 +282,6 @@ class Diffusion(BaseModule):
         per-step noise). ``stoc`` belongs to the Euler sampler and is refused with the others."""
         if solver == "euler":
             return self.reverse_diffusion(z, mask, mu, n_timesteps, stoc, spk)
-        if solver not in samplers.SOLVERS:
-            raise ValueError(f"unknown solver {solver!r}; expected one of {sorted(samplers.SOLVERS)}")
         if stoc:
             raise ValueError(f"stoc=True is the Euler sampler's stochastic term; solver {solver!r} doesn't take it")
         return samplers.sample(self, solver, z, mask, mu, n_timesteps, spk, generator)
