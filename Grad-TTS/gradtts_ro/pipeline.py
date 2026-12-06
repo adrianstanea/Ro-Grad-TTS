@@ -213,7 +213,7 @@ class GradTTSRomanian:
             objective = recorded
         elif (state.get("adapter") or {}).get("arm") in G2_ARMS and objective is None:
             raise ValueError("a round3_g2 engine checkpoint holds no config: load the run's export")
-        config = dict(config, n_spks=n_spks, default_speaker=default_speaker, objective=objective)
+        config = dict(config, n_spks=n_spks, default_speaker=default_speaker)
         # Build Grad-TTS generator
         n_vocab = len(symbols) + 1 if config.get("add_blank", True) else len(symbols)
         generator = GradTTS(

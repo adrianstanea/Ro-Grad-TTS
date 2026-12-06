@@ -107,11 +107,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from _g2_probe import batch_for, fingerprint, probe  # noqa: E402
+from _g2_probe import ARMS, batch_for, fingerprint, probe  # noqa: E402
 from _g2_probe import build as build_arm  # noqa: E402
 from _g2_probe import cfg as arm_cfg  # noqa: E402
 from gradtts_ro.adapter import GradTTSAdapter  # noqa: E402
 from gradtts_ro.backend import GradTTSBackend, check_objective_solver  # noqa: E402
+from gradtts_ro.model import samplers  # noqa: E402
 from gradtts_ro.model.diffusion import Diffusion, Rezero  # noqa: E402
 from test_backend import N_SPK, TINY, needs_manifest, train_rows  # noqa: E402
 
@@ -120,7 +121,7 @@ from ro_tts_infer.contracts import SamplingSpec, SynthItem  # noqa: E402
 from ro_tts_train.engine import _reseed  # noqa: E402
 
 CFM = {"name": "cfm", "sigma_min": 1e-4}
-G1_SOLVERS = ("dpmpp_2m", "dpmpp_3m", "ml_sde")
+G1_SOLVERS = tuple(sorted(samplers.SOLVERS))  # dpmpp_2m, dpmpp_3m, ml_sde
 TAU = 1.5  # the R1 inference pin (research/26 A9 h)
 
 # --- D0 ------------------------------------------------------------------------------------------------------------
@@ -201,12 +202,12 @@ def _sha_tensors(named: dict) -> str:
 # === D0 ============================================================================================================
 
 
-@pytest.mark.parametrize("arm", ["round1", "round1_marks", "round1_spk", "round2_s2", "round2_s5"])
+@pytest.mark.parametrize("arm", ARMS)
 def test_d0_flag_off_is_the_base_commit(arm):
     assert probe(arm) == D0_BASE[arm]
 
 
-@pytest.mark.parametrize("arm", ["round1", "round1_marks", "round1_spk", "round2_s2", "round2_s5"])
+@pytest.mark.parametrize("arm", ARMS)
 def test_d0_existing_arms_have_no_objective(arm):
     c, _, model, _ = build_arm(arm)
     assert c.model.objective is None and model.decoder.objective is None
@@ -531,11 +532,12 @@ def reference_cfm_loss(est, x1, mask, mu, spk, seed: int, route: str) -> torch.T
     return torch.nn.functional.mse_loss(v, u * mask, reduction="sum") / (mask.sum() * x1.shape[1])
 
 
-def _mu_routing(route: str | None, seed: int = 11):
-    """(mu's gradient, the estimator's gradients) from one decoder loss: ours (``route`` None) or the reference."""
+def _mu_routing(base: Diffusion, route: str | None, seed: int = 11):
+    """(mu's gradient, the estimator's gradients) from one decoder loss on a copy of ``base``: ours (``route`` None)
+    or the reference."""
     x1, mask, mu, spk = g2a_inputs(16, 3)
     mu = mu.clone().requires_grad_(True)
-    dec = ours(16)
+    dec = copy.deepcopy(base)
     dec.train()
     if route is None:
         torch.manual_seed(seed)
@@ -549,12 +551,13 @@ def _mu_routing(route: str | None, seed: int = 11):
 def test_mu_is_detached_in_the_target_only():
     """(i) ours == the ruling-C reference, bit for bit; A and B give other mu gradients. (ii) mu's gradient is
     nonzero and finite."""
-    got_mu, got_est = _mu_routing(None)
-    want_mu, want_est = _mu_routing("C")
+    base = ours(16)
+    got_mu, got_est = _mu_routing(base, None)
+    want_mu, want_est = _mu_routing(base, "C")
     assert torch.equal(got_mu, want_mu)
     assert got_est.keys() == want_est.keys() and all(torch.equal(got_est[k], want_est[k]) for k in got_est)
     for other in ("A", "B"):
-        assert not torch.equal(_mu_routing(other)[0], want_mu), other
+        assert not torch.equal(_mu_routing(base, other)[0], want_mu), other
     assert torch.isfinite(got_mu).all() and got_mu.abs().sum() > 0
 
 
@@ -698,9 +701,6 @@ def test_g2c_model_refusals():
     for n in (0, -1, 2.0, True, torch.tensor(4.0), np.int64(0)):
         with pytest.raises(ValueError, match="n_timesteps"):
             dec(z, mask, z, n)
-    spk = build_arm("round1_spk")[2].eval()
-    for solver in ("euler", *G1_SOLVERS):  # the score-diffusion path keeps every G1 solver (D0 covers its values)
-        _forward(spk, b, nfe=4, solver=solver)
 
 
 def test_g2c_nfe_takes_any_integer_type():
@@ -713,15 +713,19 @@ def test_g2c_nfe_takes_any_integer_type():
         assert torch.equal(dec(z, mask, mu, n, spk=spk), want), type(n)
 
 
+def spec(solver: str, nfe: int = 4) -> SamplingSpec:
+    """A sampling spec with ``solver`` set past ``SamplingSpec``'s Literal (it doesn't list the G1 solvers)."""
+    return SamplingSpec(seed=7, nfe=nfe, temperature=TAU).model_copy(update={"solver": solver})
+
+
 def test_g2c_backend_solver_check():
     g2, spk = arm_cfg("round3_g2"), arm_cfg("round1_spk")
     for solver in G1_SOLVERS:
-        s = SamplingSpec(seed=7, nfe=4, temperature=TAU).model_copy(update={"solver": solver})
         with pytest.raises(ValueError, match="native/euler only"):
-            check_objective_solver(g2, s)
-        check_objective_solver(spk, s)
+            check_objective_solver(g2, spec(solver))
+        check_objective_solver(spk, spec(solver))
     for solver in ("native", "euler"):
-        check_objective_solver(g2, SamplingSpec(seed=7, nfe=4, temperature=TAU).model_copy(update={"solver": solver}))
+        check_objective_solver(g2, spec(solver))
 
 
 @pytest.mark.parametrize(
@@ -761,16 +765,21 @@ def make_g2_export(root: Path, *extra: str) -> Path:
     return run_dir / "exports" / index["exports"][0]["file"]
 
 
-def g2_export_from(r1_path: Path, dst: Path) -> Path:
-    """The R1-spk export with the round3_g2 config: every weight is R1-spk's (G2 adds no parameter)."""
+def export_cfg(config: dict):
+    """An export's resolved config as a ``TrainConfig`` (without the speaker state train_engine.py adds)."""
     from gradtts_ro.backend import SPEAKER_STATE_KEYS
     from gradtts_ro.config import TrainConfig
 
+    return TrainConfig.model_validate({k: v for k, v in config.items() if k not in SPEAKER_STATE_KEYS})
+
+
+def g2_export_from(r1_path: Path, dst: Path) -> Path:
+    """The R1-spk export with the round3_g2 config: every weight is R1-spk's (G2 adds no parameter)."""
     raw = torch.load(r1_path, weights_only=True)
     c = copy.deepcopy(raw["config"])
     c["arm"], c["run_name"] = "round3_g2", "gradtts-round3_g2-seed3"
     c["model"]["objective"] = dict(CFM)
-    TrainConfig.model_validate({k: v for k, v in c.items() if k not in SPEAKER_STATE_KEYS})
+    export_cfg(c)
     raw["config"] = c
     torch.save(raw, dst)
     return dst
@@ -817,8 +826,6 @@ def test_g2_trains_through_the_engine_and_synthesises(g2_run):
     moved from its init; the logged decoder loss is ``cfm_loss`` (finite), never ``diff``/``diff_loss``;
     check_backend passes at NFE 4 and 10; the backend refuses a G1 solver before calling the model."""
     from accelerate.utils import set_seed
-    from gradtts_ro.backend import SPEAKER_STATE_KEYS
-    from gradtts_ro.config import TrainConfig
 
     from ro_tts_infer.export import read_export
     from ro_tts_infer.testing import check_backend
@@ -826,7 +833,7 @@ def test_g2_trains_through_the_engine_and_synthesises(g2_run):
     path = g2_run
     raw = torch.load(path, weights_only=True)
     assert raw["config"]["arm"] == "round3_g2" and raw["config"]["model"]["objective"] == CFM
-    c = TrainConfig.model_validate({k: v for k, v in raw["config"].items() if k not in SPEAKER_STATE_KEYS})
+    c = export_cfg(raw["config"])
     with torch.random.fork_rng(devices=[]):
         set_seed(c.seed)  # as the engine builds
         init = GradTTSAdapter(c, read_export(path).speaker_map).build_model().state_dict()
@@ -846,20 +853,22 @@ def test_g2_trains_through_the_engine_and_synthesises(g2_run):
     b.model.forward = lambda *a, **k: calls.append(1)
     item = SynthItem("rotts-0001", "Bună ziua.", speaker=sorted(b.export.speaker_ids)[0])
     for solver in G1_SOLVERS:
-        s = SamplingSpec(seed=7, nfe=4, temperature=TAU).model_copy(update={"solver": solver})
         with pytest.raises(ValueError, match="native/euler only"):
-            list(b.synthesise([item], s))
+            list(b.synthesise([item], spec(solver)))
     assert not calls
 
 
 # --- adaptation bases (check_init) ----------------------------------------------------------------------------------
 
 
-def last_checkpoint(export_path: Path) -> dict:
+def last_checkpoint_path(export_path: Path) -> Path:
     """The newest engine checkpoint of the run that wrote ``export_path``."""
-    run_dir = export_path.parents[1]
-    man = json.loads((run_dir / "checkpoints" / "manifest.json").read_text())
-    return torch.load(run_dir / "checkpoints" / man["generations"][-1]["file"], weights_only=True)
+    folder = export_path.parents[1] / "checkpoints"
+    return folder / json.loads((folder / "manifest.json").read_text())["generations"][-1]["file"]
+
+
+def last_checkpoint(export_path: Path) -> dict:
+    return torch.load(last_checkpoint_path(export_path), weights_only=True)
 
 
 @needs_manifest
@@ -935,10 +944,7 @@ def test_pipeline_samples_a_g2_export_with_the_cfm_euler(g2_run, tmp_path, monke
     assert calls == ["reverse_diffusion"]
     with pytest.raises(ValueError, match="objective"):  # a config that contradicts the export
         _pipeline(tmp_path, monkeypatch, g2_run, objective=None)
-    run_dir = g2_run.parents[1]
-    ckpt = run_dir / "checkpoints" / json.loads((run_dir / "checkpoints" / "manifest.json").read_text())[
-        "generations"
-    ][-1]["file"]
+    ckpt = last_checkpoint_path(g2_run)
     with pytest.raises(ValueError, match="round3_g2 engine checkpoint"):  # no config in it: its objective is unknown
         _pipeline(tmp_path, monkeypatch, ckpt)
     pipe, calls = _pipeline(tmp_path, monkeypatch, ckpt, objective=dict(CFM))  # stated explicitly: accepted

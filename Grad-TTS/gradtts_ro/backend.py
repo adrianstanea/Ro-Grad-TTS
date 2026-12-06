@@ -98,7 +98,7 @@ def check_sampling(sampling: SamplingSpec) -> None:
 def check_objective_solver(cfg: TrainConfig, sampling: SamplingSpec) -> None:
     """G2: a ``model.objective`` (OT-CFM) export samples with native/euler (the CFM Euler) only; the G1 solvers
     integrate the VP-SDE's score, which it doesn't learn. Every other export takes every solver."""
-    if cfg.model.objective is not None and sampling.solver not in ("native", "euler"):
+    if cfg.model.objective is not None and sampling.solver in samplers.SOLVERS:
         raise ValueError(
             f"solver {sampling.solver!r} is a score-diffusion solver (G1); a model.objective "
             f"{cfg.model.objective.name} export samples with native/euler only"

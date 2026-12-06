@@ -248,7 +248,7 @@ class Diffusion(BaseModule):
                  beta_min=0.05, beta_max=20, pe_scale=1000, objective=None):
         """``objective`` (G2, docs/collab/contract/G2-brief.md): None (the default) is Grad-TTS's score diffusion,
         unchanged; ``{"name": "cfm", "sigma_min": s}`` trains the same estimator, read as a velocity field, with
-        Matcha's OT-CFM loss (``compute_loss_cfm``) and samples with forward Euler (``sample_euler_cfm``). It adds
+        Matcha's OT-CFM loss (``loss_cfm_t``) and samples with forward Euler (``sample_euler_cfm``). It adds
         no parameter and draws nothing at build."""
         super(Diffusion, self).__init__()
         self.n_feats = n_feats
@@ -333,42 +333,34 @@ class Diffusion(BaseModule):
         return loss, xt
 
     def compute_loss(self, x0, mask, mu, spk=None, offset=1e-5):
-        if self.objective is not None:
-            return self.compute_loss_cfm(x0, mask, mu, spk, offset)
         t = torch.rand(x0.shape[0], dtype=x0.dtype, device=x0.device,
                        requires_grad=False)
         t = torch.clamp(t, offset, 1.0 - offset)
+        if self.objective is not None:  # G2: then eps ~ N(0, I), R1-spk's z draw (unmasked, as Matcha's noise)
+            eps = torch.randn(x0.shape, dtype=x0.dtype, device=x0.device, requires_grad=False)
+            return self.loss_cfm_t(x0, mask, mu, t, eps, spk)
         return self.loss_t(x0, mask, mu, t, spk)
 
     # --- G2: OT-CFM (docs/collab/contract/G2-brief.md §3.3-3.4) ---------------------------------------------------
     # The reference is our Matcha fork fa95827, matcha/models/components/flow_matching.py: BASECFM.compute_loss
     # (lines 94-129) and solve_euler (62-92), after Lipman et al. 2023 (https://arxiv.org/abs/2210.02747). The maths
-    # below is that code's, op for op; tests/test_g2.py (G2a) checks it bit for bit. What differs: the draws (t and the
-    # noise are drawn exactly as compute_loss draws R1-spk's t and forward_diffusion its z, so with the engine's
+    # below is that code's, op for op; tests/test_g2.py (G2a) checks it bit for bit. What differs: the draws
+    # (compute_loss draws t as for R1-spk, then eps as forward_diffusion draws R1-spk's z, so with the engine's
     # per-step reseed they are R1-spk's), and the start is mu + eps (G2 brief ruling 1), not Matcha's N(0, I).
     # Time runs from t = 0 (the start mu + eps) to t = 1 (data), the opposite of the score model's convention.
 
-    def compute_loss_cfm(self, x0, mask, mu, spk=None, offset=1e-5):
-        """G2 training: ``t ~ U(0, 1)`` per utterance, clamped to [offset, 1 - offset], then ``eps ~ N(0, I)`` of
-        ``x0``'s shape, in that order and with R1-spk's calls; the start is ``mu + eps`` (unmasked, as Matcha's
-        noise). x0, mu: (B, n_feats, T); mask: (B, 1, T). Returns ``(loss, y)``."""
-        t = torch.rand(x0.shape[0], dtype=x0.dtype, device=x0.device, requires_grad=False)
-        t = torch.clamp(t, offset, 1.0 - offset)
-        eps = torch.randn(x0.shape, dtype=x0.dtype, device=x0.device, requires_grad=False)
-        return self.loss_cfm_t(x0, mask, mu, t, eps, spk)
-
     def loss_cfm_t(self, x1, mask, mu, t, eps, spk=None):
-        """Matcha's ``BASECFM.compute_loss`` given ``t`` (B,) and the start ``mu + eps`` (its ``z``): the OT path
-        ``y = (1 - (1 - sigma_min) t) (mu + eps) + t x1``, the target ``u = x1 - (1 - sigma_min) (mu + eps)``, and
-        the loss ``sum((v(y) - u * mask)^2) / (sum(mask) * n_feats)`` (u masked, Matcha audit C3a).
+        """Matcha's ``BASECFM.compute_loss`` given ``t`` (B,) and ``eps``, its ``z`` being the start ``mu + eps``
+        (u masked, Matcha audit C3a). x1, mu, eps: (B, n_feats, T); mask: (B, 1, T). Returns ``(loss, y)``.
 
-        mu's gradient (THESIS ruling C, research/35 §6.3): ``u`` takes ``mu.detach()``, ``y`` and the estimator's
-        conditioning take ``mu``, with the same ``eps``. So mu's decoder gradient follows R1-spk's two routes, the
-        noisy input and the conditioning, and the target adds none. The values are unchanged (G2a's pins)."""
+        mu's gradient (THESIS ruling C, research/35 §6.3): the target ``u`` takes the start detached, ``y`` and the
+        estimator's conditioning take ``mu``. So mu's decoder gradient follows R1-spk's two routes, the noisy input
+        and the conditioning, and the target adds none. The values are unchanged (G2a's pins)."""
         sigma_min = self.objective["sigma_min"]
         tt = t.view(-1, 1, 1)
-        y = (1 - (1 - sigma_min) * tt) * (mu + eps) + tt * x1
-        u = x1 - (1 - sigma_min) * (mu.detach() + eps)
+        start = mu + eps
+        y = (1 - (1 - sigma_min) * tt) * start + tt * x1
+        u = x1 - (1 - sigma_min) * start.detach()
         loss = F.mse_loss(self.estimator(y, mask, mu, t, spk), u * mask, reduction="sum") / (
             torch.sum(mask) * u.shape[1]
         )
@@ -380,10 +372,10 @@ class Diffusion(BaseModule):
         over ``linspace(0, 1, n_timesteps + 1)``, ``t`` expanded to (B,) for the U-Net. Deterministic: no draws.
         Like Matcha's, the state is not re-masked (the estimator's output is masked; padded frames keep ``z``)."""
         try:
-            n = None if isinstance(n_timesteps, bool) else operator.index(n_timesteps)  # any integer type, no bool
+            n = operator.index(n_timesteps)  # any integer type
         except TypeError:
-            n = None
-        if n is None or n < 1:
+            n = 0
+        if isinstance(n_timesteps, bool) or n < 1:
             raise ValueError(f"n_timesteps must be an integer >= 1, got {n_timesteps!r}")
         t_span = torch.linspace(0, 1, n + 1, device=mu.device)
         t, dt = t_span[0], t_span[1] - t_span[0]
