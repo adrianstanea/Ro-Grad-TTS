@@ -15,6 +15,7 @@ from scipy.io.wavfile import write
 import torch
 
 import params
+from gradtts_ro.config import G2_SIGMA_MIN
 from gradtts_ro.model import GradTTS
 from gradtts_ro.text_processing import symbols, global_backend, text_to_phoneme, cleaned_text_to_sequence, intersperse
 from gradtts_ro.vocoder import HiFiGAN, AttrDict
@@ -30,7 +31,12 @@ if __name__ == '__main__':
     parser.add_argument('-c', '--checkpoint', type=str, required=True, help='path to a checkpoint of Grad-TTS')
     parser.add_argument('-t', '--timesteps', type=int, required=False, default=10, help='number of timesteps of reverse diffusion')
     parser.add_argument('-s', '--speaker_id', type=int, required=False, default=None, help='speaker id for multispeaker model')
+    # A bare state dict can't say how its decoder was trained (G2's weights have R1-spk's names and shapes), so the
+    # objective is required: "score" (score diffusion, the published models) or "cfm" (G2, OT-CFM: the CFM Euler).
+    parser.add_argument('-o', '--objective', choices=('score', 'cfm'), required=True,
+                        help="the decoder's training objective: score (diffusion) or cfm (G2, round3_g2)")
     args = parser.parse_args()
+    objective = None if args.objective == 'score' else {'name': 'cfm', 'sigma_min': G2_SIGMA_MIN}
 
     if not isinstance(args.speaker_id, type(None)):
         assert params.n_spks > 1, "Ensure you set right number of speakers in `params.py`."
@@ -43,7 +49,8 @@ if __name__ == '__main__':
                         params.n_enc_channels, params.filter_channels,
                         params.filter_channels_dp, params.n_heads, params.n_enc_layers,
                         params.enc_kernel, params.enc_dropout, params.window_size,
-                        params.n_feats, params.dec_dim, params.beta_min, params.beta_max, params.pe_scale)
+                        params.n_feats, params.dec_dim, params.beta_min, params.beta_max, params.pe_scale,
+                        objective=objective)
     generator.load_state_dict(torch.load(args.checkpoint, map_location=lambda loc, storage: loc))
     _ = generator.cuda().eval()
     print(f'Number of parameters: {generator.nparams}')

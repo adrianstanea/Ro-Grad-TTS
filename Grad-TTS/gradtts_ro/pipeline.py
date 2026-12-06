@@ -4,6 +4,7 @@ import numpy as np
 import torch
 from scipy.io.wavfile import write as write_wav
 
+from gradtts_ro.config import G2_ARMS
 from gradtts_ro.model import GradTTS
 from gradtts_ro.text_processing import (
     cleaned_text_to_sequence,
@@ -190,6 +191,12 @@ class GradTTSRomanian:
         (``{"model": ...}``). The number of speaker rows is read from the weights, so R1-spk bases
         (16 rows) and their mean-row adaptations (17) load; an adaptation export records its speaker
         map, and synthesis then defaults to the adapted speaker's id (the appended row).
+
+        The decoder objective (G2, ``model.objective``: OT-CFM, sampled with the CFM Euler) is the one the export's
+        config records. A bare state dict records none, so it comes from ``config["objective"]`` (None: score
+        diffusion, the published models); a round3_g2 engine checkpoint (no config in it) is refused without one. A
+        ``config`` objective that contradicts the export's is refused: G2's weights have R1-spk's names and shapes,
+        so the wrong objective would load and sample silently.
         """
         state = torch.load(model_path, map_location=device, weights_only=True)
         weights = state.get("model", state)
@@ -198,7 +205,15 @@ class GradTTSRomanian:
         default_speaker = None
         if speakers is not None and speakers.adapt_speaker is not None:
             default_speaker = speakers.index[speakers.adapt_speaker]  # the appended mean row
-        config = dict(config, n_spks=n_spks, default_speaker=default_speaker)
+        objective = config.get("objective")
+        if isinstance(state.get("config"), dict):  # an engine export: its resolved config
+            recorded = state["config"]["model"].get("objective")
+            if "objective" in config and objective != recorded:
+                raise ValueError(f"config objective {objective!r} contradicts the export's {recorded!r}")
+            objective = recorded
+        elif (state.get("adapter") or {}).get("arm") in G2_ARMS and objective is None:
+            raise ValueError("a round3_g2 engine checkpoint holds no config: load the run's export")
+        config = dict(config, n_spks=n_spks, default_speaker=default_speaker, objective=objective)
         # Build Grad-TTS generator
         n_vocab = len(symbols) + 1 if config.get("add_blank", True) else len(symbols)
         generator = GradTTS(
@@ -218,6 +233,7 @@ class GradTTSRomanian:
             config["beta_min"],
             config["beta_max"],
             config["pe_scale"],
+            objective=objective,
         )
         generator.load_state_dict(weights)
         generator = generator.to(device).eval()

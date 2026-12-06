@@ -1,5 +1,7 @@
-"""G2b DRY RUN: the exact-velocity solver toy for G2's sampler (docs/collab/contract/G2-brief.md §6; THESIS §10
-answer 2). It prints numbers only. No threshold is set here: THESIS signs them after reading this dry run.
+"""G2b: the exact-velocity solver toy for G2's sampler (docs/collab/contract/G2-brief.md §6; THESIS §10 answer 2),
+and THESIS's rule, set after the dry run (research/35 §6.2, collab/thesis be249aa; ``g2b_rule``): on every row, the
+log-log slope of the relative endpoint error over NFE 4-100 is in [-1.1, -0.9] (first order: Euler) and the relative
+endpoint error at NFE 1000 is <= 2e-3. The rows are s 0.5 and 2.0 x seeds 1-3, each in fp32 and in fp64.
 
 Setup. Per dimension (80 mel bins x 64 frames, one utterance), the start is N(a, I) and the target N(b, s^2 I), with
 a and b fixed vectors (uniform in [-2, 2] from a fixed generator). The start is built as G2 builds it,
@@ -29,7 +31,8 @@ absolute error over NFE 4, 10, 25, 50, 100 and 1000, and the least-squares log-l
 NFE 4-100. dtype is the state's: float32 (the model's sampling precision) and float64; t is fp32 in both, as G2's
 sampler builds ``t_span`` with the default dtype.
 
-    python scripts/g2b_toy.py        # one JSON line per (seed, s, dtype), then a summary line
+    python scripts/g2b_toy.py   # a JSON line per (seed, s, dtype), a summary line, each row's verdict, then
+                                # "G2b rule (research/35 §6.2): PASS" (exit 0) or FAIL (exit 1)
 """
 
 import json
@@ -50,6 +53,17 @@ NFE_FINE = 1000
 SEEDS = (1, 2, 3)
 SCALES = (0.5, 2.0)  # target SD s: narrower and wider than the start's
 N_FEATS, FRAMES = 80, 64
+SLOPE_RANGE = (-1.1, -0.9)  # THESIS's rule (research/35 §6.2)
+REL_ERR_FINE_MAX = 2e-3
+
+
+def g2b_rule(row: dict) -> dict:
+    """THESIS's G2b rule on one row: {criterion: passed}."""
+    slope = row["slope_rel_err_nfe_4_100"]
+    return {
+        "slope": SLOPE_RANGE[0] <= slope <= SLOPE_RANGE[1],
+        "rel_err_nfe_1000": row["rel_err"][str(NFE_FINE)] <= REL_ERR_FINE_MAX,
+    }
 
 
 class ExactVelocity(torch.nn.Module):
@@ -109,10 +123,24 @@ def run(seed: int, s: float, dtype: torch.dtype) -> dict:
     }  # fmt: skip
 
 
-if __name__ == "__main__":
-    print(f"# G2b DRY RUN (no thresholds); torch {torch.__version__}", file=sys.stderr)
-    rows = [run(seed, s, dtype) for dtype in (torch.float32, torch.float64) for s in SCALES for seed in SEEDS]
-    for row in rows:
+def rows() -> list[dict]:
+    return [run(seed, s, dtype) for dtype in (torch.float32, torch.float64) for s in SCALES for seed in SEEDS]
+
+
+def main() -> int:
+    print(f"# G2b; torch {torch.__version__}", file=sys.stderr)
+    out = rows()
+    for row in out:
         print(json.dumps(row, sort_keys=True))
-    slopes = [r["slope_rel_err_nfe_4_100"] for r in rows]
-    print(json.dumps({"summary": {"rows": len(rows), "slope_min": min(slopes), "slope_max": max(slopes)}}))
+    slopes = [r["slope_rel_err_nfe_4_100"] for r in out]
+    print(json.dumps({"summary": {"rows": len(out), "slope_min": min(slopes), "slope_max": max(slopes)}}))
+    verdicts = [g2b_rule(r) for r in out]
+    for r, v in zip(out, verdicts, strict=True):
+        print(f"seed {r['seed']} s {r['s']} {r['dtype']} rule: {v}")
+    passed = all(all(v.values()) for v in verdicts)
+    print(f"G2b rule (research/35 §6.2): {'PASS' if passed else 'FAIL'}")
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -7,6 +7,7 @@
 # MIT License for more details.
 
 import math
+import operator
 import torch
 import torch.nn.functional as F
 from einops import rearrange
@@ -354,17 +355,20 @@ class Diffusion(BaseModule):
         t = torch.rand(x0.shape[0], dtype=x0.dtype, device=x0.device, requires_grad=False)
         t = torch.clamp(t, offset, 1.0 - offset)
         eps = torch.randn(x0.shape, dtype=x0.dtype, device=x0.device, requires_grad=False)
-        x_start = mu + eps
-        return self.loss_cfm_t(x0, mask, mu, t, x_start, spk)
+        return self.loss_cfm_t(x0, mask, mu, t, eps, spk)
 
-    def loss_cfm_t(self, x1, mask, mu, t, x_start, spk=None):
-        """Matcha's ``BASECFM.compute_loss`` given ``t`` (B,) and the start ``x_start`` (its ``z``): the OT path
-        ``y = (1 - (1 - sigma_min) t) x_start + t x1``, the target ``u = x1 - (1 - sigma_min) x_start``, and the
-        loss ``sum((v(y) - u * mask)^2) / (sum(mask) * n_feats)`` (u masked, Matcha audit C3a)."""
+    def loss_cfm_t(self, x1, mask, mu, t, eps, spk=None):
+        """Matcha's ``BASECFM.compute_loss`` given ``t`` (B,) and the start ``mu + eps`` (its ``z``): the OT path
+        ``y = (1 - (1 - sigma_min) t) (mu + eps) + t x1``, the target ``u = x1 - (1 - sigma_min) (mu + eps)``, and
+        the loss ``sum((v(y) - u * mask)^2) / (sum(mask) * n_feats)`` (u masked, Matcha audit C3a).
+
+        mu's gradient (THESIS ruling C, research/35 §6.3): ``u`` takes ``mu.detach()``, ``y`` and the estimator's
+        conditioning take ``mu``, with the same ``eps``. So mu's decoder gradient follows R1-spk's two routes, the
+        noisy input and the conditioning, and the target adds none. The values are unchanged (G2a's pins)."""
         sigma_min = self.objective["sigma_min"]
         tt = t.view(-1, 1, 1)
-        y = (1 - (1 - sigma_min) * tt) * x_start + tt * x1
-        u = x1 - (1 - sigma_min) * x_start
+        y = (1 - (1 - sigma_min) * tt) * (mu + eps) + tt * x1
+        u = x1 - (1 - sigma_min) * (mu.detach() + eps)
         loss = F.mse_loss(self.estimator(y, mask, mu, t, spk), u * mask, reduction="sum") / (
             torch.sum(mask) * u.shape[1]
         )
@@ -375,9 +379,13 @@ class Diffusion(BaseModule):
         """G2 inference: Matcha's ``solve_euler`` from ``z`` (``GradTTS.forward``'s ``mu_y + eps / temperature``)
         over ``linspace(0, 1, n_timesteps + 1)``, ``t`` expanded to (B,) for the U-Net. Deterministic: no draws.
         Like Matcha's, the state is not re-masked (the estimator's output is masked; padded frames keep ``z``)."""
-        if isinstance(n_timesteps, bool) or not isinstance(n_timesteps, int) or n_timesteps < 1:
-            raise ValueError(f"n_timesteps must be an int >= 1, got {n_timesteps!r}")
-        t_span = torch.linspace(0, 1, n_timesteps + 1, device=mu.device)
+        try:
+            n = None if isinstance(n_timesteps, bool) else operator.index(n_timesteps)  # any integer type, no bool
+        except TypeError:
+            n = None
+        if n is None or n < 1:
+            raise ValueError(f"n_timesteps must be an integer >= 1, got {n_timesteps!r}")
+        t_span = torch.linspace(0, 1, n + 1, device=mu.device)
         t, dt = t_span[0], t_span[1] - t_span[0]
         x = z
         for step in range(1, len(t_span)):
