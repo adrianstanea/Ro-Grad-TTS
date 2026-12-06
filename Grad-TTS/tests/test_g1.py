@@ -270,6 +270,11 @@ def test_solvers_start_from_the_euler_terminal_noise(monkeypatch):
 
     def euler_spy(z, mask, mu, *a, **k):
         starts["euler"] = ((z - mu) * mask).clone()
+        # the Grad-TTS convention (A9 h "divide"): z = mu + eps / temperature, eps the generator's first draw.
+        # Added after the first run (2026-12-06): the pinned G0 mels use temperature 1, where a change of this
+        # convention (e.g. eps / sqrt(temperature)) would be invisible.
+        eps = torch.randn(mu.shape, generator=torch.Generator().manual_seed(9), dtype=torch.float32)
+        assert torch.equal(z, mu + eps / TAU)
         return orig(z, mask, mu, *a, **k)
 
     monkeypatch.setattr(model.decoder, "reverse_diffusion", euler_spy)
