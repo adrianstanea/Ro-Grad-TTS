@@ -30,6 +30,16 @@ CRITERIA (pre-registered: fixed in this file before the solver code was first ru
 - NFE 4, 10, 25, 50 all run for every solver and give finite mels; an unknown solver, ``stoc=True`` with a new
   solver, and an NFE below a multistep solver's order are refused.
 
+REVISED G1a for DPM-Solver++ (research/35 §3.1, THESIS ruling 2026-12-06, made after the gate above failed; option
+a). The original DPM-Solver++ criteria stay in this file as two strict xfails, the record of the original gate:
+
+- (i) the fp32 port is bitwise equal to upstream LuChengTHU/dpm-solver ``52bc3fbcd5`` for orders 2 and 3 at NFE 3,
+  4, 5, 10, 25, 50: scripts/g1_upstream_parity.py checks it against the upstream file (verified by its git blob sha)
+  and prints the output hashes; ``UPSTREAM_PARITY_SHA256`` pins them here and the test recomputes the port's outputs.
+- (ii) on the same fp64 toy, at upstream's default spacing (time-uniform, lower-order final), the least-squares
+  log-log slope over NFE 100, 200, 400 is within ±0.5 of minus the nominal order (2, 3). Other spacings are not
+  solver options.
+
 ``SamplingSpec.solver`` in ro_tts_infer does not yet list ``dpmpp_2m``, ``dpmpp_3m`` and ``ml_sde`` (another lane owns
 that file): until it does, these tests build the spec with ``model_copy(update=...)``, which skips validation.
 """
@@ -118,8 +128,11 @@ def loglog_slope(nfes, errors):
 # 3-50, both orders, checked outside this suite against the upstream file), so this is the solver itself: with the
 # upstream default time-uniform steps on Grad-TTS's schedule over [1e-3, 1], the last step spans 3.8/2.9/2.3 in
 # lambda at NFE 10/25/50 and the nominal order only shows from about NFE 100 (2M) and 200 (3M) (diagnostic below).
-# Kept as pre-registered; strict xfail so the suite stays usable and flags it if it ever passes. The gate is open
-# for the spec owner (CONTRACT/thesis lane).
+# Kept as pre-registered; strict xfail so the suite stays usable and flags it if it ever passes.
+# RULING: research/35 §3.1 (THESIS, 2026-12-06, collab/thesis f59885e) records that this threshold was set without
+# checking it against the schedule and was revised AFTER this gate failed (option a). These two strict xfails stay as
+# the record of the original gate; the revised G1a for DPM-Solver++ is test_g1a_dpm_port_is_upstream_bit_for_bit
+# (i) and test_g1a_dpm_solver_pp_asymptotic_order (ii) below.
 @pytest.mark.xfail(strict=True, reason="G1a as pre-registered fails: pre-asymptotic at NFE 10-50 (see RESULT)")
 @pytest.mark.parametrize("solver", list(ORDER))
 def test_g1a_dpm_solver_pp_converges_at_its_order(solver):
@@ -132,14 +145,53 @@ def test_g1a_dpm_solver_pp_converges_at_its_order(solver):
 
 
 @pytest.mark.parametrize("solver", list(ORDER))
-def test_diagnostic_dpm_solver_pp_asymptotic_order(solver):
-    """DIAGNOSTIC, added after the G1a result, not a gate (post hoc): on the same toy in fp64 the error falls at the
-    nominal order once the steps are small (least-squares slope over NFE 100, 200, 400 within ±0.5 of minus the
-    order). Guards the order coefficients of the port against regressions."""
+def test_g1a_dpm_solver_pp_asymptotic_order(solver):
+    """Revised G1a (ii) (research/35 §3.1): on the same toy in fp64, at upstream's default spacing (time-uniform,
+    lower-order final), the least-squares log-log slope over NFE 100, 200, 400 is within ±0.5 of minus the nominal
+    order. (First added as a post-hoc diagnostic after the original gate failed; the ruling made it the gate.)"""
     errors = {n: dpm_error(solver, n, torch.float64) for n in (100, 200, 400)}
     slope = loglog_slope(list(errors), list(errors.values()))
-    print(f"diagnostic {solver}: errors(fp64) {errors}, slope {slope:.3f}")
+    print(f"G1a(ii) {solver}: errors(fp64) {errors}, slope {slope:.3f}")
     assert abs(slope + ORDER[solver]) <= 0.5, (slope, errors)
+
+
+# sha256 of the port's fp32 outputs on scripts/g1_upstream_parity.py's toy, printed by that script after it asserted
+# them bitwise equal to upstream dpm_solver_pytorch.py at 52bc3fbcd5 (git blob a87f1526...); run on staria in
+# bogdan/ro-tts-gradtts:latest (torch 2.6.0a0+df5bbc09d1.nv24.12), CPU, 2026-12-06; the same hashes
+# came out locally with torch 2.6.0+cpu. Order 3 at NFE 3 and 4 equals order 2: upstream's
+# lower_order_final gives both the step orders 1, 2, 1 and 1, 2, 2, 1.
+UPSTREAM_PARITY_SHA256 = {
+    (2, 3): "72df1951be4fb4d4b6ed2e995f9265456b8c6d3f5642dc549f6491dbb9d25aeb",
+    (2, 4): "18686a28a417b9dcafd9a69dadefd40cbe98355548a8106176a03e4036f9e3b0",
+    (2, 5): "4af6519cfabe4957d2bf0ded739a349bd3dd3b4310fabcffc7d8a8a269a132a8",
+    (2, 10): "1910126419d3deb84d0cfcd32c311a789a6f396fb6bc63846e10eff07012bb24",
+    (2, 25): "806873d98f6fff8054e00316dbaff241f4d16cf6fbcc2558fd904555c93a6661",
+    (2, 50): "ab385564085b4110ae0d1a8a5201cb1f86ffe40cdb76a169093273e6e1d89f95",
+    (3, 3): "72df1951be4fb4d4b6ed2e995f9265456b8c6d3f5642dc549f6491dbb9d25aeb",
+    (3, 4): "18686a28a417b9dcafd9a69dadefd40cbe98355548a8106176a03e4036f9e3b0",
+    (3, 5): "87b25579acf14730ba4901cdae05798314a7e7c8e9c83a74a3187b78ee1c721c",
+    (3, 10): "88b0d2aca16a9c4e9f74e7f20525f74937a435ef840a5528367bf063f8c916b3",
+    (3, 25): "616a093fe39247c246c313ab7e57b16b71df43f0479fc8b06ae375b22db59a45",
+    (3, 50): "7900507d6b5a98cdc35bc875189732709d1144edfaca5201cba26a151031dae9",
+}
+
+
+def test_g1a_dpm_port_is_upstream_bit_for_bit():
+    """Revised G1a (i) (research/35 §3.1): the port's fp32 outputs for orders 2 and 3 at NFE 3, 4, 5, 10, 25, 50 have
+    the bytes scripts/g1_upstream_parity.py found bitwise equal to upstream's."""
+    parity = _load_parity_script()
+    assert set(UPSTREAM_PARITY_SHA256) == set(parity.CASES)
+    got = {case: parity.digest(out) for case, out in parity.port_outputs().items()}
+    assert got == UPSTREAM_PARITY_SHA256
+
+
+def _load_parity_script():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("g1_upstream_parity", HERE / "scripts" / "g1_upstream_parity.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def diffvc_ml_reference(estimator, z, mask, mean, n_timesteps, beta_min, beta_max, noises, t_end=0.0):
