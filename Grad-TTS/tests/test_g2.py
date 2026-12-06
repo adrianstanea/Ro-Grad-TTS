@@ -16,9 +16,10 @@ the start ``x_start = mu + eps`` and sampled with forward Euler over ``linspace(
   ``state_dict`` (names, order, dtypes, bytes) and the global CPU RNG state after the build equal round1_spk's (the
   CUDA half is a P-gate). On step 1 through ``GradTTSAdapter.training_step`` after the engine's per-step reseed, the
   torch draws are exactly one ``torch.rand`` and one ``torch.randn`` in both arms; G2's ``t`` after the clamp equals
-  R1-spk's ``t`` (the one ``loss_t`` gets), G2's raw ``eps`` equals R1-spk's raw ``z`` (both before any mask: R1-spk
-  returns ``z * mask``, G2's ``eps`` is unmasked as Matcha's start noise is), G2's start is ``mu + eps`` bit for bit,
-  the RNG state after the step and the duration and prior losses are R1-spk's. With ``torch.rand`` forced to [0, 1,
+  R1-spk's ``t`` (the one ``loss_t`` gets), the ``eps`` G2's loss gets is its raw ``randn`` draw and equals R1-spk's
+  raw ``z`` (both before any mask: R1-spk returns ``z * mask``, G2's ``eps`` is unmasked as Matcha's start noise is),
+  the RNG state after the step and the duration and prior losses are R1-spk's. (That the start is ``mu + eps`` bit
+  for bit is G2a's: Matcha gets ``z := mu + eps``.) With ``torch.rand`` forced to [0, 1,
   0.5], both arms clamp ``t`` to the same [1e-5, 1 - 1e-5, 0.5].
 - **G2a, port exactness against our Matcha fork ``fa95827``.** ``matcha/models/components/flow_matching.py``,
   accepted only at its git blob ``07834c3f``, loaded with stub ``matcha`` modules for its two imports (``Decoder``
@@ -34,16 +35,38 @@ the start ``x_start = mu + eps`` and sampled with forward Euler over ``linspace(
   (ragged) and batch 1 (Matcha's ``t.squeeze()`` is 0-d there), with and without the speaker MLP. ``G2A_SHA256``
   pins our outputs, so the port stays pinned to Matcha's bits when the reference file isn't at hand (it is found
   through ``G2_MATCHA_CFM``; absent, only the live comparison skips).
-- **G2b, the exact-velocity solver toy** (``scripts/g2b_toy.py``). THESIS signs its thresholds after the dry run;
-  until then this file asserts STRUCTURAL FACTS ONLY, not the gate: every endpoint error is finite, the errors fall
-  strictly from NFE 4 to 10, 25, 50 and 100, and NFE 1000 is closer to the closed form than NFE 100.
+- **G2b, the exact-velocity solver toy** (``scripts/g2b_toy.py``). The structural facts: every endpoint error is
+  finite, the errors fall strictly from NFE 4 to 10, 25, 50 and 100, and NFE 1000 is closer to the closed form than
+  NFE 100. THE RULE (THESIS, research/35 §6.2, collab/thesis be249aa, set after the dry run; ``g2b_rule``), slow
+  test: on every row the toy prints (s 0.5 and 2.0 x seeds 1-3, in fp32 and in fp64), the log-log slope of the
+  relative endpoint error over NFE 4-100 is in [-1.1, -0.9] and the relative endpoint error at NFE 1000 is <= 2e-3.
+- **Routing of mu's gradient (THESIS ruling C, research/35 §6.3, collab/thesis c93ef7b).** mu is detached in the
+  target only: ``u = x1 - (1 - sigma_min) (mu.detach() + eps)``, while ``y = (1 - (1 - sigma_min) t) (mu + eps) + t
+  x1`` and the estimator's mu conditioning keep mu's gradient, with the same ``eps`` in both. (i) On one G2 decoder
+  loss (``Diffusion.compute_loss``, mu a leaf that requires grad), mu's gradient and every estimator gradient equal,
+  bit for bit, an independent re-implementation in this file with mu detached in ``u`` only (same seed, same draws);
+  the re-implementations without the detach (A) and with mu detached in ``y`` too (B) give another mu gradient (the
+  test can tell the three apart). (ii) mu's gradient from ``cfm_loss`` is nonzero and finite, and on the whole
+  round3_g2 model ``cfm_loss`` alone gives the encoder (``encoder.proj_m``, through mu) a nonzero, finite gradient.
+  Forward values are unchanged by the detach: the G2a pins and the G2b rows are those of the code before it.
 - **G2c, determinism and noise isolation.** (i) The same ``item_seed`` gives a bitwise-identical synthesis (encoder
   output, mel, alignment) twice in one process and in a second process; another seed gives another mel. (ii) G2's
   start state equals R1-spk's ``z`` for the item: with the samplers patched to return their start, the G2 and R1-spk
   models (the same weights at the same seed) start from the same tensor, on the model and through
   ``GradTTSBackend`` on a G2 export built from an R1-spk export (the same weights, the G2 config). (iii) A synthesis
   (model and backend) leaves the global RNG state unchanged. (iv) Refusals: under cfm, ``dpmpp_2m``, ``dpmpp_3m``
-  and ``ml_sde`` (model and backend, the backend before its model is called) and ``stoc=True``.
+  and ``ml_sde`` (model and backend, the backend before its model is called) and ``stoc=True``. NFE is any integer
+  type (``operator.index``: a numpy or 0-d torch integer gives the int's samples); a float, a bool or NFE < 1 is
+  refused.
+- **Legacy pipeline (``GradTTSRomanian``).** A G2 export loaded through ``GradTTSRomanian.from_local`` builds its
+  decoder with the export's ``model.objective`` and synthesises through ``sample_euler_cfm`` (never
+  ``reverse_diffusion``); the same weights under the R1-spk config go through ``reverse_diffusion``; a
+  ``config_path`` whose ``objective`` contradicts the export's is refused. ``inference.py`` (a bare state dict, the
+  upstream script) requires an explicit ``--objective score|cfm``.
+- **Adaptation bases (``GradTTSAdapter.check_init``).** A G2 engine checkpoint records its arm (the adapter state:
+  ``arm``, G2 only, so the other arms' checkpoints are unchanged). round3_g2 refuses a base whose arm it can't read
+  (an R1-spk engine checkpoint file, bare weights); round1_spk refuses a round3_g2 engine checkpoint file; round3_g2
+  accepts its own engine checkpoint and export.
 - **Config.** round3_g2 is round1_spk except arm, run name, ``engine.run_dir``/``run_uid``/``experiment`` and the
   block, which enters the resolved config and the identity. Refused: the block on another arm, round3_g2 without
   it, ``name`` other than cfm, ``sigma_min`` outside (0, 1), a round3_g2 ``sigma_min`` other than 1e-4, an unknown
@@ -74,6 +97,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import numpy as np
 import pytest
 import torch
 from pydantic import ValidationError
@@ -205,11 +229,11 @@ def test_d0b_state_and_rng_are_r1spks():
 
 def record_step(arm: str) -> dict:
     """Step 1 as the engine takes it (``_reseed(seed, 0)``, then ``GradTTSAdapter.training_step``), recording every
-    ``torch.rand``/``torch.randn`` output, the ``t`` (and G2's start and ``mu``) the decoder's loss gets, the
-    adapter's logs, and the RNG state after the step."""
+    ``torch.rand``/``torch.randn`` output, the ``t`` (and G2's ``eps``) the decoder's loss gets, the adapter's logs,
+    and the RNG state after the step."""
     c, speakers, model, _ = build_arm(arm)
     adapter = GradTTSAdapter(c, speakers)
-    rec = {"rand": [], "randn": [], "t": [], "x_start": [], "mu": []}
+    rec = {"rand": [], "randn": [], "t": [], "eps": []}
     real_rand, real_randn = torch.rand, torch.randn
 
     def rand(*a, **k):
@@ -234,11 +258,10 @@ def record_step(arm: str) -> dict:
     else:
         inner = dec.loss_cfm_t
 
-        def spy(x1, mask, mu, t, x_start, spk=None):
+        def spy(x1, mask, mu, t, eps, spk=None):
             rec["t"].append(t.detach().clone())
-            rec["x_start"].append(x_start.detach().clone())
-            rec["mu"].append(mu.detach().clone())
-            return inner(x1, mask, mu, t, x_start, spk)
+            rec["eps"].append(eps.detach().clone())
+            return inner(x1, mask, mu, t, eps, spk)
 
         dec.loss_cfm_t = spy
     model.train()
@@ -262,7 +285,7 @@ def test_d0b_step1_draws_are_r1spks(steps):
         assert len(r["rand"]) == 1 and len(r["randn"]) == 1 and len(r["t"]) == 1
     assert torch.equal(g2["t"][0], spk["t"][0])  # t after the clamp
     assert torch.equal(g2["randn"][0], spk["randn"][0])  # eps vs R1-spk's z, both before any mask
-    assert torch.equal(g2["x_start"][0], g2["mu"][0] + g2["randn"][0])  # x_start = mu + eps
+    assert len(g2["eps"]) == 1 and torch.equal(g2["eps"][0], g2["randn"][0])  # the loss gets the raw draw
     assert torch.equal(g2["rng"], spk["rng"])
     for k in ("dur", "prior"):
         assert torch.equal(g2["logs"][k], spk["logs"][k]), k
@@ -276,7 +299,7 @@ def _decoder_t(dec: Diffusion, forced: torch.Tensor) -> torch.Tensor:
         dec.loss_t = lambda x0, mask, mu, t, spk=None: got.append(t) or inner(x0, mask, mu, t, spk)
     else:
         inner = dec.loss_cfm_t
-        dec.loss_cfm_t = lambda x1, mask, mu, t, xs, spk=None: got.append(t) or inner(x1, mask, mu, t, xs, spk)
+        dec.loss_cfm_t = lambda x1, mask, mu, t, eps, spk=None: got.append(t) or inner(x1, mask, mu, t, eps, spk)
     x1, mask, mu, spk = g2a_inputs(16, 3)
     with mock.patch.object(torch, "rand", lambda *a, **k: forced.clone()):
         dec.compute_loss(x1, mask, mu, spk)
@@ -487,7 +510,73 @@ def test_g2a_reference_blob_is_checked(tmp_path):
         load_matcha(fake)
 
 
-# === G2b (STRUCTURAL ONLY until THESIS signs the thresholds) =======================================================
+# === Routing of mu's gradient (THESIS ruling C) ====================================================================
+
+
+def reference_cfm_loss(est, x1, mask, mu, spk, seed: int, route: str) -> torch.Tensor:
+    """An independent OT-CFM loss (not ``Diffusion``'s code): R1-spk's draws from ``seed`` (``rand(b)``, the clamp,
+    ``randn(x1.shape)``), the start ``mu + eps``, and mu routed per ``route``: "C" (THESIS's ruling) detaches mu in
+    the target ``u`` only; "A" detaches nothing; "B" detaches mu in ``y`` and ``u`` (only the conditioning keeps it)."""
+    sigma = CFM["sigma_min"]
+    torch.manual_seed(seed)
+    t = torch.clamp(torch.rand(x1.shape[0], dtype=x1.dtype), 1e-5, 1.0 - 1e-5)
+    eps = torch.randn(x1.shape, dtype=x1.dtype)
+    mu_path = mu.detach() if route == "B" else mu
+    mu_target = mu if route == "A" else mu.detach()
+    tt = t[:, None, None]
+    y = (1 - (1 - sigma) * tt) * (mu_path + eps) + tt * x1
+    u = x1 - (1 - sigma) * (mu_target + eps)
+    v = est(y, mask, mu, t, spk)
+    return torch.nn.functional.mse_loss(v, u * mask, reduction="sum") / (mask.sum() * x1.shape[1])
+
+
+def _mu_routing(route: str | None, seed: int = 11):
+    """(mu's gradient, the estimator's gradients) from one decoder loss: ours (``route`` None) or the reference."""
+    x1, mask, mu, spk = g2a_inputs(16, 3)
+    mu = mu.clone().requires_grad_(True)
+    dec = ours(16)
+    dec.train()
+    if route is None:
+        torch.manual_seed(seed)
+        loss, _ = dec.compute_loss(x1, mask, mu, spk)
+    else:
+        loss = reference_cfm_loss(dec.estimator, x1, mask, mu, spk, seed, route)
+    loss.backward()
+    return mu.grad, {n: p.grad for n, p in dec.estimator.named_parameters()}
+
+
+def test_mu_is_detached_in_the_target_only():
+    """(i) ours == the ruling-C reference, bit for bit; A and B give other mu gradients. (ii) mu's gradient is
+    nonzero and finite."""
+    got_mu, got_est = _mu_routing(None)
+    want_mu, want_est = _mu_routing("C")
+    assert torch.equal(got_mu, want_mu)
+    assert got_est.keys() == want_est.keys() and all(torch.equal(got_est[k], want_est[k]) for k in got_est)
+    for other in ("A", "B"):
+        assert not torch.equal(_mu_routing(other)[0], want_mu), other
+    assert torch.isfinite(got_mu).all() and got_mu.abs().sum() > 0
+
+
+def test_cfm_loss_alone_reaches_the_encoder():
+    """(ii) on the whole round3_g2 model: ``cfm_loss`` alone gives ``encoder.proj_m`` (mu's last layer) a nonzero,
+    finite gradient."""
+    import random
+
+    _, _, model, _ = build_arm("round3_g2")
+    b = batch_for("round1_spk")
+    model.train()
+    torch.manual_seed(5)
+    random.seed(5)
+    _, _, cfm = model.compute_loss(
+        b["x"], b["x_lengths"], b["y"], b["y_lengths"], spk=b["spk"], out_size=172, stress=None
+    )
+    cfm.backward()
+    for name in ("encoder.proj_m.weight", "encoder.proj_m.bias"):
+        g = dict(model.named_parameters())[name].grad
+        assert g is not None and torch.isfinite(g).all() and g.abs().sum() > 0, name
+
+
+# === G2b ===========================================================================================================
 
 
 def _toy():
@@ -497,8 +586,8 @@ def _toy():
     return toy
 
 
-def test_g2b_structural_only_not_the_gate():
-    """NOT the G2b gate (its thresholds are signed after the dry run): finite errors, strictly falling over NFE 4,
+def test_g2b_structural():
+    """G2b's structural facts (the rule is ``test_g2b_rule``): finite errors, strictly falling over NFE 4,
     10, 25, 50, 100, and NFE 1000 closer to the closed form than NFE 100, through ``Diffusion.forward``."""
     toy = _toy()
     assert toy.NFES == (4, 10, 25, 50, 100) and toy.NFE_FINE == 1000
@@ -508,6 +597,27 @@ def test_g2b_structural_only_not_the_gate():
         assert all(math.isfinite(e) for e in errs) and math.isfinite(row["rel_err"][str(toy.NFE_FINE)])
         assert all(a > b for a, b in itertools.pairwise(errs)), (dtype, errs)
         assert row["rel_err"][str(toy.NFE_FINE)] < errs[-1], dtype
+
+
+@pytest.mark.slow
+def test_g2b_rule():
+    """G2b (THESIS rule, research/35 §6.2, collab/thesis be249aa): every row of the toy (s 0.5 and 2.0 x seeds 1-3, fp32
+    and fp64) has its NFE 4-100 log-log slope in [-1.1, -0.9] and its NFE 1000 relative error <= 2e-3."""
+    toy = _toy()
+    assert (toy.NFES, toy.NFE_FINE, toy.SEEDS, toy.SCALES, toy.SIGMA_MIN) == (
+        (4, 10, 25, 50, 100), 1000, (1, 2, 3), (0.5, 2.0), 1e-4
+    )  # fmt: skip
+    assert (toy.SLOPE_RANGE, toy.REL_ERR_FINE_MAX) == ((-1.1, -0.9), 2e-3)
+    rows = toy.rows()
+    assert len(rows) == 12 and {(r["s"], r["seed"], r["dtype"]) for r in rows} == {
+        (s, seed, d) for s in (0.5, 2.0) for seed in (1, 2, 3) for d in ("float32", "float64")
+    }
+    for row in rows:
+        verdict = toy.g2b_rule(row)
+        assert verdict == {"slope": True, "rel_err_nfe_1000": True}, (row, verdict)
+    bad = dict(rows[0], slope_rel_err_nfe_4_100=-0.85)
+    assert toy.g2b_rule(bad)["slope"] is False  # the rule can fail
+    assert toy.g2b_rule(dict(rows[0], rel_err={**rows[0]["rel_err"], "1000": 2.1e-3}))["rel_err_nfe_1000"] is False
 
 
 # === G2c ===========================================================================================================
@@ -584,12 +694,22 @@ def test_g2c_model_refusals():
     mask = torch.ones(1, 1, 8)
     with pytest.raises(ValueError, match="stoc"):
         dec(z, mask, z, 4, stoc=True)
-    for n in (0, -1, 2.0):
+    for n in (0, -1, 2.0, True, torch.tensor(4.0), np.int64(0)):
         with pytest.raises(ValueError, match="n_timesteps"):
             dec(z, mask, z, n)
     spk = build_arm("round1_spk")[2].eval()
     for solver in ("euler", *G1_SOLVERS):  # the score-diffusion path keeps every G1 solver (D0 covers its values)
         _forward(spk, b, nfe=4, solver=solver)
+
+
+def test_g2c_nfe_takes_any_integer_type():
+    """``operator.index``: a numpy or 0-d torch integer NFE gives exactly the int's samples."""
+    dec = ours(16).eval()
+    _, mask, mu, spk = g2a_inputs(16, 3)
+    z = start_state(mu)
+    want = dec(z, mask, mu, 4, spk=spk)
+    for n in (np.int64(4), np.int32(4), torch.tensor(4)):
+        assert torch.equal(dec(z, mask, mu, n, spk=spk), want), type(n)
 
 
 def test_g2c_backend_solver_check():
@@ -684,8 +804,14 @@ def test_g2c_backend_start_state_is_r1spks(exports):
     assert a.mel.shape == b.mel.shape and (a.mel == b.mel).all()
 
 
+@pytest.fixture(scope="module")
+def g2_run(tmp_path_factory) -> Path:
+    """The export of one genuine 2-step round3_g2 engine run (its checkpoints are beside it, in ``run/checkpoints``)."""
+    return make_g2_export(tmp_path_factory.mktemp("g2_run"))
+
+
 @needs_manifest
-def test_g2_trains_through_the_engine_and_synthesises(tmp_path):
+def test_g2_trains_through_the_engine_and_synthesises(g2_run):
     """round3_g2 end to end on the CPU: 2 engine steps write an export whose config records the block; the decoder
     moved from its init; the logged decoder loss is ``cfm_loss`` (finite), never ``diff``/``diff_loss``;
     check_backend passes at NFE 4 and 10; the backend refuses a G1 solver before calling the model."""
@@ -696,7 +822,7 @@ def test_g2_trains_through_the_engine_and_synthesises(tmp_path):
     from ro_tts_infer.export import read_export
     from ro_tts_infer.testing import check_backend
 
-    path = make_g2_export(tmp_path)
+    path = g2_run
     raw = torch.load(path, weights_only=True)
     assert raw["config"]["arm"] == "round3_g2" and raw["config"]["model"]["objective"] == CFM
     c = TrainConfig.model_validate({k: v for k, v in raw["config"].items() if k not in SPEAKER_STATE_KEYS})
@@ -723,6 +849,99 @@ def test_g2_trains_through_the_engine_and_synthesises(tmp_path):
         with pytest.raises(ValueError, match="native/euler only"):
             list(b.synthesise([item], s))
     assert not calls
+
+
+# --- adaptation bases (check_init) ----------------------------------------------------------------------------------
+
+
+def last_checkpoint(export_path: Path) -> dict:
+    """The newest engine checkpoint of the run that wrote ``export_path``."""
+    run_dir = export_path.parents[1]
+    man = json.loads((run_dir / "checkpoints" / "manifest.json").read_text())
+    return torch.load(run_dir / "checkpoints" / man["generations"][-1]["file"], weights_only=True)
+
+
+@needs_manifest
+def test_adaptation_bases_and_the_g2_arm(g2_run, exports):
+    from ro_tts_data.speakers import SpeakerMap
+
+    r1_ckpt, g2_ckpt = last_checkpoint(exports["r1"]), last_checkpoint(g2_run)
+    assert g2_ckpt["adapter"]["arm"] == "round3_g2" and "arm" not in r1_ckpt["adapter"]  # only G2's records it
+    r1_map, g2_map = SpeakerMap.from_checkpoint(r1_ckpt), SpeakerMap.from_checkpoint(g2_ckpt)
+    g2_on_r1 = GradTTSAdapter(arm_cfg("round3_g2"), r1_map)
+    with pytest.raises(RuntimeError, match="records no arm"):
+        g2_on_r1.check_init(r1_ckpt)  # an R1-spk engine checkpoint file
+    with pytest.raises(RuntimeError, match="records no arm"):
+        g2_on_r1.check_init(dict(r1_ckpt["model"]))  # bare weights
+    with pytest.raises(RuntimeError, match="trained for arm round3_g2"):
+        GradTTSAdapter(arm_cfg("round1_spk"), g2_map).check_init(g2_ckpt)  # the reverse
+    g2 = GradTTSAdapter(arm_cfg("round3_g2"), g2_map)
+    g2.check_init(g2_ckpt)  # its own engine checkpoint
+    g2.check_init(torch.load(g2_run, weights_only=True))  # its own export
+    GradTTSAdapter(arm_cfg("round1_spk"), r1_map).check_init(r1_ckpt)  # unchanged for R1-spk
+
+
+# --- the legacy pipeline (GradTTSRomanian) -------------------------------------------------------------------------
+
+
+class _StubVocoder(torch.nn.Module):
+    """Stands in for HiFi-GAN (no weights): the pipeline test is about the acoustic model's sampler."""
+
+    def __init__(self, h):
+        super().__init__()
+
+    def remove_weight_norm(self):
+        pass
+
+    def forward(self, mel):
+        return torch.zeros(1, 1, mel.shape[-1] * 256)
+
+
+def _pipeline(tmp_path, monkeypatch, model_path: Path, **config):
+    from gradtts_ro import pipeline
+
+    monkeypatch.setattr(pipeline, "HiFiGAN", _StubVocoder)
+    torch.save({"generator": {}}, tmp_path / "vocoder.pt")
+    (tmp_path / "vocoder.json").write_text("{}")
+    tiny = {"n_enc_channels": 32, "filter_channels": 64, "filter_channels_dp": 32, "n_enc_layers": 1, "dec_dim": 16,
+            "spk_emb_dim": 16}  # fmt: skip  (TINY's dims)
+    (tmp_path / "config.json").write_text(json.dumps(pipeline.DEFAULT_CONFIG | tiny | config))
+    pipe = pipeline.GradTTSRomanian.from_local(
+        model_path, tmp_path / "vocoder.pt", tmp_path / "vocoder.json", tmp_path / "config.json", device="cpu"
+    )
+    calls = []
+    dec = pipe.generator.decoder
+    for name in ("sample_euler_cfm", "reverse_diffusion"):
+        inner = getattr(dec, name)
+        setattr(dec, name, lambda *a, _n=name, _f=inner, **k: calls.append(_n) or _f(*a, **k))
+    return pipe, calls
+
+
+@needs_manifest
+def test_pipeline_samples_a_g2_export_with_the_cfm_euler(g2_run, tmp_path, monkeypatch):
+    pipe, calls = _pipeline(tmp_path, monkeypatch, g2_run)
+    assert pipe.generator.decoder.objective == CFM
+    audio = pipe("Bună ziua.", n_timesteps=4, speaker_id=0)
+    assert calls == ["sample_euler_cfm"] and audio.dtype == np.int16 and audio.size > 0
+    # the same weights under the R1-spk config: the score sampler
+    raw = torch.load(g2_run, weights_only=True)
+    raw["config"]["arm"] = "round1_spk"
+    del raw["config"]["model"]["objective"]
+    torch.save(raw, tmp_path / "as_r1spk.pt")
+    pipe, calls = _pipeline(tmp_path, monkeypatch, tmp_path / "as_r1spk.pt")
+    assert pipe.generator.decoder.objective is None
+    pipe("Bună ziua.", n_timesteps=4, speaker_id=0)
+    assert calls == ["reverse_diffusion"]
+    with pytest.raises(ValueError, match="objective"):  # a config that contradicts the export
+        _pipeline(tmp_path, monkeypatch, g2_run, objective=None)
+
+
+def test_inference_script_needs_an_explicit_objective():
+    res = subprocess.run(
+        [sys.executable, "inference.py", "-f", "texts.txt", "-c", "model.pt"],
+        cwd=ROOT, capture_output=True, text=True, timeout=300,
+    )  # fmt: skip
+    assert res.returncode == 2 and "--objective" in res.stderr, res.stderr[-2000:]
 
 
 # === Config ========================================================================================================
