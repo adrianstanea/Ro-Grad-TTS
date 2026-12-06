@@ -62,7 +62,7 @@ class GradTTS(BaseModule):
 
     @torch.no_grad()
     def forward(self, x, x_lengths, n_timesteps, temperature=1.0, stoc=False, spk=None, length_scale=1.0, stress=None,
-                generator=None):
+                generator=None, solver="euler"):
         """
         Generates mel-spectrogram from text. Returns:
             1. encoder outputs
@@ -82,6 +82,9 @@ class GradTTS(BaseModule):
                 the terminal noise is drawn from it on the CPU in float32 and then moved to the device, so
                 the global RNG is never touched; ``stoc=True`` is refused with it (that term would draw
                 from the global RNG). None (the default) draws ``torch.randn_like`` as before, unchanged.
+            solver (str, optional): inference only (G1, ``samplers``): "euler" (the default) is the upstream reverse
+                ODE, unchanged; "dpmpp_2m", "dpmpp_3m" and "ml_sde" start from the same ``z`` and take
+                ``n_timesteps`` as their NFE; ML-SDE draws its per-step noise from ``generator`` (after ``z``).
         """
         if generator is not None and stoc:
             raise ValueError("stoc=True draws from the global RNG; it can't be used with a generator")
@@ -119,7 +122,7 @@ class GradTTS(BaseModule):
             noise = torch.randn(mu_y.shape, generator=generator, dtype=torch.float32, device="cpu")
             z = mu_y + noise.to(device=mu_y.device, dtype=mu_y.dtype) / temperature
         # Generate sample by performing reverse dynamics
-        decoder_outputs = self.decoder(z, y_mask, mu_y, n_timesteps, stoc, spk)
+        decoder_outputs = self.decoder(z, y_mask, mu_y, n_timesteps, stoc, spk, solver=solver, generator=generator)
         decoder_outputs = decoder_outputs[:, :, :y_max_length]
 
         return encoder_outputs, decoder_outputs, attn[:, :, :y_max_length]

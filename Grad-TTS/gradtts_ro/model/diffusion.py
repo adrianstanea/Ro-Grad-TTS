@@ -10,6 +10,7 @@ import math
 import torch
 from einops import rearrange
 
+from . import samplers
 from .base import BaseModule
 
 
@@ -275,8 +276,17 @@ class Diffusion(BaseModule):
         return xt
 
     @torch.no_grad()
-    def forward(self, z, mask, mu, n_timesteps, stoc=False, spk=None):
-        return self.reverse_diffusion(z, mask, mu, n_timesteps, stoc, spk)
+    def forward(self, z, mask, mu, n_timesteps, stoc=False, spk=None, solver="euler", generator=None):
+        """``solver`` (G1, inference only): "euler" (the default) is ``reverse_diffusion``, unchanged; "dpmpp_2m",
+        "dpmpp_3m" and "ml_sde" are ``samplers.sample`` (``n_timesteps`` = NFE; ``generator`` feeds ML-SDE's
+        per-step noise). ``stoc`` belongs to the Euler sampler and is refused with the others."""
+        if solver == "euler":
+            return self.reverse_diffusion(z, mask, mu, n_timesteps, stoc, spk)
+        if solver not in samplers.SOLVERS:
+            raise ValueError(f"unknown solver {solver!r}; expected one of {sorted(samplers.SOLVERS)}")
+        if stoc:
+            raise ValueError(f"stoc=True is the Euler sampler's stochastic term; solver {solver!r} doesn't take it")
+        return samplers.sample(self, solver, z, mask, mu, n_timesteps, spk, generator)
 
     def loss_t(self, x0, mask, mu, t, spk=None):
         xt, z = self.forward_diffusion(x0, mask, mu, t)

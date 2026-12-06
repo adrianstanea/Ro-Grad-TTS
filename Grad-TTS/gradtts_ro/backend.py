@@ -42,9 +42,12 @@
 - noise: a ``torch.Generator`` seeded with ``item_seed(sampling.seed, item_id)``, drawn on the CPU in float32
   (``GradTTS.forward(generator=...)``); the global RNG is never used, and the model is built under
   ``torch.random.fork_rng`` so ``load`` leaves it untouched too;
-- sampler: the reverse probability-flow ODE with Euler steps (``stoc=False``), ``nfe`` = ``n_timesteps``;
-  ``temperature`` divides the terminal noise, ``z = mu_y + eps / temperature`` (upstream Grad-TTS);
-  ``length_scale`` is 1, as in training;
+- sampler (``SamplingSpec.solver``): ``native``/``euler`` is the reverse probability-flow ODE with Euler steps
+  (``stoc=False``), ``nfe`` = ``n_timesteps``, unchanged; ``dpmpp_2m``/``dpmpp_3m`` (DPM-Solver++ multistep) and
+  ``ml_sde`` (Popov et al.'s maximum-likelihood SDE solver) are G1's fast samplers (``gradtts_ro.model.samplers``,
+  research/35 §3), with ``nfe`` model calls from t = 1 to 1e-3. Every solver starts from the same ``z``:
+  ``temperature`` divides the terminal noise, ``z = mu_y + eps / temperature`` (upstream Grad-TTS), eps from the
+  item's generator; ML-SDE draws its per-step noise from that generator too. ``length_scale`` is 1, as in training;
 - output: the decoder mel, float32 ``(80, T)``. Grad-TTS trains on the contract log-mels as they are
   (``mel_normalisation`` kind ``none``; tests/test_mel_contract.py checks the training extractor against
   ``CONTRACT_V1``), so nothing is undone.
@@ -58,6 +61,7 @@ import torch
 
 from gradtts_ro.adapter import FRONTEND_NAME, GradTTSAdapter
 from gradtts_ro.config import TrainConfig
+from gradtts_ro.model import samplers
 from gradtts_ro.text_processing import symbols
 from ro_tts_frontend import FRONTEND_VERSION, RomanianPhonemizer, encode, normalize
 from ro_tts_frontend.oracle import StressOverrideRefused, stress_override_phonemes
@@ -68,16 +72,19 @@ from ro_tts_infer.export import Export, read_export
 
 SUPPORTED_FRONTEND = (FRONTEND_NAME, "ro-frontend-1")
 STRESS_MODES = frozenset({"none", "marks", "factorised"})
-SOLVERS = frozenset({"native", "euler"})  # native = the upstream sampler: Euler steps, stoc=False
+# native = euler = the upstream sampler (Euler steps, stoc=False); the others: G1 (gradtts_ro.model.samplers)
+SOLVERS = frozenset({"native", *samplers.SOLVERS})
 SPEAKER_STATE_KEYS = ("speaker_map", "speaker_map_sha256")  # train_engine.py adds them to the resolved config
 
 
 def check_sampling(sampling: SamplingSpec) -> None:
     """Refuse what this sampler can't honour, instead of silently ignoring it."""
     if sampling.solver not in SOLVERS:
-        raise ValueError(f"Grad-TTS samples with Euler steps (stoc=False); solver {sampling.solver!r} is not supported")
+        raise ValueError(f"solver {sampling.solver!r} is not supported; Grad-TTS samples with {sorted(SOLVERS)}")
     if sampling.nfe is None:
         raise ValueError("Grad-TTS needs an explicit nfe (n_timesteps)")
+    if sampling.nfe < samplers.DPM_ORDERS.get(sampling.solver, 1):
+        raise ValueError(f"{sampling.solver} needs nfe >= its order; got {sampling.nfe}")
     if sampling.temperature is None or sampling.temperature <= 0:
         raise ValueError(f"Grad-TTS divides the noise by temperature: it must be > 0, got {sampling.temperature}")
     unused = [k for k in ("cfg_strength", "sway_coef", "top_k", "top_p") if getattr(sampling, k) is not None]
@@ -257,9 +264,10 @@ class GradTTSBackend:
         s = torch.tensor([stress], dtype=torch.long, device=self.device)
         spk = None if row is None else torch.tensor([row], dtype=torch.long, device=self.device)
         generator = torch.Generator().manual_seed(item_seed(sampling.seed, item.item_id))
+        solver = "euler" if sampling.solver == "native" else sampling.solver
         _, y_dec, attn = self.model(
             x, x_lengths, n_timesteps=sampling.nfe, temperature=sampling.temperature, stoc=False, spk=spk,
-            length_scale=1.0, stress=s, generator=generator,
+            length_scale=1.0, stress=s, generator=generator, solver=solver,
         )  # fmt: skip
         mel = np.ascontiguousarray(y_dec[0].detach().to("cpu", torch.float32).numpy())
         # the only model signal: no frame was aligned to any token (zero duration sum)

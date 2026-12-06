@@ -73,3 +73,14 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
 THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+SOFTWARE: DPM-Solver (gradtts_ro/model/samplers.py, ported from dpm_solver_pytorch.py at commit
+52bc3fbcd5de56d60917b826b15d2b69460fc2fa, https://github.com/LuChengTHU/dpm-solver)
+Copyright (c) 2022 Cheng Lu
+License: MIT
+Text: See above (HiFi-GAN)
+
+SOFTWARE: Speech-Backbones DiffVC (gradtts_ro/model/samplers.py, the ML-SDE solver, from DiffVC/model/diffusion.py
+at commit 7782c7a223dd25df47b4538698ee9756774e2924, https://github.com/huawei-noah/Speech-Backbones)
+Copyright (C) 2022 Huawei Technologies Co., Ltd.
+License: MIT
