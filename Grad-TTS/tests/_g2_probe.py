@@ -84,7 +84,6 @@ def speakers_for(arm: str):
 def build(arm: str, *extra: str):
     """(config, speaker map, model, global CPU RNG state right after the build), as the engine builds."""
     from accelerate.utils import set_seed
-
     from gradtts_ro.adapter import GradTTSAdapter
 
     c = cfg(arm, *extra)

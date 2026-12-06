@@ -306,11 +306,15 @@ class Diffusion(BaseModule):
         and ``stoc`` are refused (they integrate the VP-SDE's score, which a CFM model doesn't learn)."""
         if self.objective is not None:
             if stoc:
-                raise ValueError("stoc=True is the score sampler's stochastic term; under objective cfm the decoder "
-                                 "samples with the deterministic CFM Euler only")
+                raise ValueError(
+                    "stoc=True is the score sampler's stochastic term; under objective cfm the decoder "
+                    "samples with the deterministic CFM Euler only"
+                )
             if solver != "euler":
-                raise ValueError(f"solver {solver!r} is a score-diffusion solver (G1); under objective cfm "
-                                 "Diffusion.forward runs the CFM Euler only (solver 'euler')")
+                raise ValueError(
+                    f"solver {solver!r} is a score-diffusion solver (G1); under objective cfm "
+                    "Diffusion.forward runs the CFM Euler only (solver 'euler')"
+                )
             return self.sample_euler_cfm(z, mask, mu, n_timesteps, spk)
         if solver == "euler":
             return self.reverse_diffusion(z, mask, mu, n_timesteps, stoc, spk)
@@ -347,11 +351,9 @@ class Diffusion(BaseModule):
         """G2 training: ``t ~ U(0, 1)`` per utterance, clamped to [offset, 1 - offset], then ``eps ~ N(0, I)`` of
         ``x0``'s shape, in that order and with R1-spk's calls; the start is ``mu + eps`` (unmasked, as Matcha's
         noise). x0, mu: (B, n_feats, T); mask: (B, 1, T). Returns ``(loss, y)``."""
-        t = torch.rand(x0.shape[0], dtype=x0.dtype, device=x0.device,
-                       requires_grad=False)
+        t = torch.rand(x0.shape[0], dtype=x0.dtype, device=x0.device, requires_grad=False)
         t = torch.clamp(t, offset, 1.0 - offset)
-        eps = torch.randn(x0.shape, dtype=x0.dtype, device=x0.device,
-                          requires_grad=False)
+        eps = torch.randn(x0.shape, dtype=x0.dtype, device=x0.device, requires_grad=False)
         x_start = mu + eps
         return self.loss_cfm_t(x0, mask, mu, t, x_start, spk)
 

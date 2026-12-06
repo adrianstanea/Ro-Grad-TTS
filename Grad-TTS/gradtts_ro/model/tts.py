@@ -52,7 +52,9 @@ class GradTTS(BaseModule):
                                    n_enc_layers, enc_kernel, enc_dropout, window_size,
                                    spk_emb_dim, n_spks, n_stress, dp_stress=dp_stress)
         self.dp_stress = dp_stress is not None
-        self.decoder = Diffusion(n_feats, dec_dim, n_spks, spk_emb_dim, beta_min, beta_max, pe_scale, objective=objective)
+        self.decoder = Diffusion(
+            n_feats, dec_dim, n_spks, spk_emb_dim, beta_min, beta_max, pe_scale, objective=objective
+        )
 
     def _encode(self, x, x_lengths, spk, stress):
         """The text encoder, with ``stress`` routed: S5 gives the ids to the duration predictor only; every other arm

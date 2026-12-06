@@ -62,6 +62,7 @@ the start ``x_start = mu + eps`` and sampled with forward Euler over ``linspace(
 import copy
 import hashlib
 import importlib.util
+import itertools
 import json
 import logging
 import math
@@ -87,10 +88,11 @@ from _g2_probe import cfg as arm_cfg  # noqa: E402
 from gradtts_ro.adapter import GradTTSAdapter  # noqa: E402
 from gradtts_ro.backend import GradTTSBackend, check_objective_solver  # noqa: E402
 from gradtts_ro.model.diffusion import Diffusion, Rezero  # noqa: E402
+from test_backend import N_SPK, TINY, needs_manifest, train_rows  # noqa: E402
+
 from ro_tts_infer.backend import item_seed  # noqa: E402
 from ro_tts_infer.contracts import SamplingSpec, SynthItem  # noqa: E402
 from ro_tts_train.engine import _reseed  # noqa: E402
-from test_backend import N_SPK, TINY, needs_manifest, train_rows  # noqa: E402
 
 CFM = {"name": "cfm", "sigma_min": 1e-4}
 G1_SOLVERS = ("dpmpp_2m", "dpmpp_3m", "ml_sde")
@@ -103,6 +105,8 @@ TAU = 1.5  # the R1 inference pin (research/26 A9 h)
 # (cuda False), 2026-12-06; the log confirms gradtts_ro was imported from the base tree
 # (/home/staria/bogdan/verify/g2v-logs/d0-base-probe.log, sha256 3a99ad01...4211). The state, rng, config and
 # identity values of round1, round1_marks, round2_s2 and round1_spk equal the pins in tests/test_s5_unchanged.py.
+# After the ruff pass removed one blank line from the probe (sha256 01a10e92...21a4), the same base run gave the same
+# JSON byte for byte (g2v-logs/d0-base-probe2.log, sha256 94c138a6...7307).
 D0_BASE = {
     "round1": {
         "state": "b4423929a396f040ae6ad6b7807f3d366a6f500db0c6f46b50db2ccedd3e5038",
@@ -502,7 +506,7 @@ def test_g2b_structural_only_not_the_gate():
         row = toy.run(seed=1, s=toy.SCALES[0], dtype=dtype)
         errs = [row["rel_err"][str(n)] for n in toy.NFES]
         assert all(math.isfinite(e) for e in errs) and math.isfinite(row["rel_err"][str(toy.NFE_FINE)])
-        assert all(a > b for a, b in zip(errs, errs[1:], strict=False)), (dtype, errs)
+        assert all(a > b for a, b in itertools.pairwise(errs)), (dtype, errs)
         assert row["rel_err"][str(toy.NFE_FINE)] < errs[-1], dtype
 
 
@@ -686,9 +690,9 @@ def test_g2_trains_through_the_engine_and_synthesises(tmp_path):
     moved from its init; the logged decoder loss is ``cfm_loss`` (finite), never ``diff``/``diff_loss``;
     check_backend passes at NFE 4 and 10; the backend refuses a G1 solver before synthesising anything."""
     from accelerate.utils import set_seed
-
     from gradtts_ro.backend import SPEAKER_STATE_KEYS
     from gradtts_ro.config import TrainConfig
+
     from ro_tts_infer.export import read_export
     from ro_tts_infer.testing import check_backend
 
