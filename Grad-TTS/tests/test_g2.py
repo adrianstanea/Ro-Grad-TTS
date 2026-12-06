@@ -61,7 +61,8 @@ the start ``x_start = mu + eps`` and sampled with forward Euler over ``linspace(
 - **Legacy pipeline (``GradTTSRomanian``).** A G2 export loaded through ``GradTTSRomanian.from_local`` builds its
   decoder with the export's ``model.objective`` and synthesises through ``sample_euler_cfm`` (never
   ``reverse_diffusion``); the same weights under the R1-spk config go through ``reverse_diffusion``; a
-  ``config_path`` whose ``objective`` contradicts the export's is refused. ``inference.py`` (a bare state dict, the
+  ``config_path`` whose ``objective`` contradicts the export's is refused; a round3_g2 engine checkpoint (no config
+  in it) is refused unless the config states the objective, and then samples with the CFM Euler. ``inference.py`` (a bare state dict, the
   upstream script) requires an explicit ``--objective score|cfm``.
 - **Adaptation bases (``GradTTSAdapter.check_init``).** A G2 engine checkpoint records its arm (the adapter state:
   ``arm``, G2 only, so the other arms' checkpoints are unchanged). round3_g2 refuses a base whose arm it can't read
@@ -934,6 +935,15 @@ def test_pipeline_samples_a_g2_export_with_the_cfm_euler(g2_run, tmp_path, monke
     assert calls == ["reverse_diffusion"]
     with pytest.raises(ValueError, match="objective"):  # a config that contradicts the export
         _pipeline(tmp_path, monkeypatch, g2_run, objective=None)
+    run_dir = g2_run.parents[1]
+    ckpt = run_dir / "checkpoints" / json.loads((run_dir / "checkpoints" / "manifest.json").read_text())[
+        "generations"
+    ][-1]["file"]
+    with pytest.raises(ValueError, match="round3_g2 engine checkpoint"):  # no config in it: its objective is unknown
+        _pipeline(tmp_path, monkeypatch, ckpt)
+    pipe, calls = _pipeline(tmp_path, monkeypatch, ckpt, objective=dict(CFM))  # stated explicitly: accepted
+    pipe("Bună ziua.", n_timesteps=4, speaker_id=0)
+    assert calls == ["sample_euler_cfm"]
 
 
 def test_inference_script_needs_an_explicit_objective():
