@@ -17,6 +17,12 @@ the sidecar's sha256 and its full header, which an inference-time labeller must 
 S5 (``model.dp_stress``, research/35 §2): the model gets ``dp_stress=(n, dim, dp_stress_seed(seed))``; its stress
 embedding is drawn from that derived seed without touching the global RNG, so every other weight is R1-spk's. The
 data path, the export metadata and the adaptation checks are S2's (the A4′ sidecar, 4 ids).
+
+G2 (``model.objective``, research/35 §6, docs/collab/contract/G2-brief.md): the decoder gets ``objective={name: cfm,
+sigma_min}`` and trains with OT-CFM; nothing else changes (no new parameter, R1-spk's draws). The total is still
+dur + prior + decoder loss with weight 1; the decoder loss is logged as ``cfm_loss`` instead of ``diff`` (THESIS §10
+answer 3: a different quantity, not comparable with R1-spk's score loss), and the identity records the objective
+(``TrainConfig.identity_config``).
 """
 
 import hashlib
@@ -80,6 +86,7 @@ class GradTTSAdapter(TrainAdapter):
             c.pe_scale,
             n_stress=c.n_stress,
             dp_stress=None if c.dp_stress is None else (c.dp_stress.n, c.dp_stress.dim, dp_stress_seed(self.cfg.seed)),
+            objective=None if c.objective is None else c.objective.model_dump(),
         )
         return model
 
@@ -134,7 +141,8 @@ class GradTTSAdapter(TrainAdapter):
             out_size=self.cfg.model.out_size,
             stress=batch.get("stress"),
         )
-        return dur + prior + diff, {"dur": dur, "prior": prior, "diff": diff}
+        decoder_key = "diff" if self.cfg.model.objective is None else "cfm_loss"  # G2: THESIS §10 answer 3
+        return dur + prior + diff, {"dur": dur, "prior": prior, decoder_key: diff}
 
     def export_state(self) -> dict:
         """Merged into every export: frontend (with ``stress_labeller`` for an S2 run on A4′ labels), mel contract

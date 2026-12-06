@@ -1,0 +1,19 @@
+# @package _global_
+# Round 3 G2 (research/35 §6, docs/collab/contract/G2-brief.md, signed by THESIS 2026-12-06): R1-spk
+# (experiment=round1_spk, unchanged) with its decoder trained by OT-CFM instead of score diffusion. The same U-Net,
+# read as a velocity field (no new parameters, so at the same seed the init equals R1-spk's), Matcha's OT-CFM loss
+# (fork fa95827 BASECFM.compute_loss) from the start mu + eps, with R1-spk's training draws (t, then eps); inference
+# starts from R1-spk's z = mu_y + eps/temperature and runs forward Euler over linspace(0, 1, n + 1). The G1 solvers
+# (dpmpp_2m, dpmpp_3m, ml_sde) and stoc=True are refused. The decoder loss is logged as cfm_loss (THESIS §10 answer 3).
+# The round tag (train_engine.py: the arm's prefix) is round3; TrainConfig has no separate "round" key.
+defaults:
+  - round1_spk
+  - _self_
+
+arm: round3_g2
+model:
+  objective:
+    name: cfm
+    sigma_min: 1.0e-4  # Matcha fork configs/model/cfm/default.yaml; exactly 1e-4 for round3_g2 (THESIS §10 answer 1)
+engine:
+  experiment: round3-gradtts

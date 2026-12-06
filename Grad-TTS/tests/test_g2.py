@@ -230,9 +230,10 @@ def record_step(arm: str) -> dict:
 
         dec.loss_cfm_t = spy
     model.train()
+    batch = batch_for("round1_spk")  # built outside the spies: its own generator draws are not the model's
     _reseed(c.engine.effective_data_seed, 0)  # the engine's per-step reseed before step 1
     with mock.patch.object(torch, "rand", rand), mock.patch.object(torch, "randn", randn):
-        loss, logs = adapter.training_step(model, batch_for("round1_spk"))
+        loss, logs = adapter.training_step(model, batch)
     rec["rng"] = torch.get_rng_state()
     rec["loss"], rec["logs"] = loss.detach(), {k: v.detach() for k, v in logs.items()}
     return rec

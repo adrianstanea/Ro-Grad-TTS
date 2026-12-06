@@ -8,6 +8,7 @@
 
 import math
 import torch
+import torch.nn.functional as F
 from einops import rearrange
 
 from . import samplers
@@ -225,10 +226,29 @@ def get_noise(t, beta_init, beta_term, cumulative=False):
     return noise
 
 
+def check_objective(objective):
+    """G2 (docs/collab/contract/G2-brief.md §3.2): ``None`` (score diffusion, unchanged) or exactly
+    ``{"name": "cfm", "sigma_min": s}`` with ``s`` a float in (0, 1). Returns a plain copy, or None."""
+    if objective is None:
+        return None
+    if not isinstance(objective, dict) or set(objective) != {"name", "sigma_min"}:
+        raise ValueError(f"objective must be None or {{'name': 'cfm', 'sigma_min': <float>}}, got {objective!r}")
+    sigma_min = objective["sigma_min"]
+    if objective["name"] != "cfm":
+        raise ValueError(f"objective name must be 'cfm' (OT-CFM), got {objective['name']!r}")
+    if not isinstance(sigma_min, float) or not 0.0 < sigma_min < 1.0:
+        raise ValueError(f"objective sigma_min must be a float in (0, 1), got {sigma_min!r}")
+    return {"name": "cfm", "sigma_min": sigma_min}
+
+
 class Diffusion(BaseModule):
     def __init__(self, n_feats, dim,
                  n_spks=1, spk_emb_dim=64,
-                 beta_min=0.05, beta_max=20, pe_scale=1000):
+                 beta_min=0.05, beta_max=20, pe_scale=1000, objective=None):
+        """``objective`` (G2, docs/collab/contract/G2-brief.md): None (the default) is Grad-TTS's score diffusion,
+        unchanged; ``{"name": "cfm", "sigma_min": s}`` trains the same estimator, read as a velocity field, with
+        Matcha's OT-CFM loss (``compute_loss_cfm``) and samples with forward Euler (``sample_euler_cfm``). It adds
+        no parameter and draws nothing at build."""
         super(Diffusion, self).__init__()
         self.n_feats = n_feats
         self.dim = dim
@@ -237,6 +257,7 @@ class Diffusion(BaseModule):
         self.beta_min = beta_min
         self.beta_max = beta_max
         self.pe_scale = pe_scale
+        self.objective = check_objective(objective)
 
         self.estimator = GradLogPEstimator2d(dim, n_spks=n_spks,
                                              spk_emb_dim=spk_emb_dim,
@@ -279,7 +300,18 @@ class Diffusion(BaseModule):
     def forward(self, z, mask, mu, n_timesteps, stoc=False, spk=None, solver="euler", generator=None):
         """``solver`` (G1, inference only): "euler" (the default) is ``reverse_diffusion``, unchanged; "dpmpp_2m",
         "dpmpp_3m" and "ml_sde" are ``samplers.sample`` (``n_timesteps`` = NFE; ``generator`` feeds ML-SDE's
-        per-step noise). ``stoc`` belongs to the Euler sampler and is refused with the others."""
+        per-step noise). ``stoc`` belongs to the Euler sampler and is refused with the others.
+
+        Under ``objective`` cfm (G2) only "euler" runs, as ``sample_euler_cfm`` from the same ``z``; the G1 solvers
+        and ``stoc`` are refused (they integrate the VP-SDE's score, which a CFM model doesn't learn)."""
+        if self.objective is not None:
+            if stoc:
+                raise ValueError("stoc=True is the score sampler's stochastic term; under objective cfm the decoder "
+                                 "samples with the deterministic CFM Euler only")
+            if solver != "euler":
+                raise ValueError(f"solver {solver!r} is a score-diffusion solver (G1); under objective cfm "
+                                 "Diffusion.forward runs the CFM Euler only (solver 'euler')")
+            return self.sample_euler_cfm(z, mask, mu, n_timesteps, spk)
         if solver == "euler":
             return self.reverse_diffusion(z, mask, mu, n_timesteps, stoc, spk)
         if stoc:
@@ -296,7 +328,60 @@ class Diffusion(BaseModule):
         return loss, xt
 
     def compute_loss(self, x0, mask, mu, spk=None, offset=1e-5):
+        if self.objective is not None:
+            return self.compute_loss_cfm(x0, mask, mu, spk, offset)
         t = torch.rand(x0.shape[0], dtype=x0.dtype, device=x0.device,
                        requires_grad=False)
         t = torch.clamp(t, offset, 1.0 - offset)
         return self.loss_t(x0, mask, mu, t, spk)
+
+    # --- G2: OT-CFM (docs/collab/contract/G2-brief.md §3.3-3.4) ---------------------------------------------------
+    # The reference is our Matcha fork fa95827, matcha/models/components/flow_matching.py: BASECFM.compute_loss
+    # (lines 94-129) and solve_euler (62-92), after Lipman et al. 2023 (https://arxiv.org/abs/2210.02747). The maths
+    # below is that code's, op for op; tests/test_g2.py (G2a) checks it bit for bit. What differs: the draws (t and the
+    # noise are drawn exactly as compute_loss draws R1-spk's t and forward_diffusion its z, so with the engine's
+    # per-step reseed they are R1-spk's), and the start is mu + eps (G2 brief ruling 1), not Matcha's N(0, I).
+    # Time runs from t = 0 (the start mu + eps) to t = 1 (data), the opposite of the score model's convention.
+
+    def compute_loss_cfm(self, x0, mask, mu, spk=None, offset=1e-5):
+        """G2 training: ``t ~ U(0, 1)`` per utterance, clamped to [offset, 1 - offset], then ``eps ~ N(0, I)`` of
+        ``x0``'s shape, in that order and with R1-spk's calls; the start is ``mu + eps`` (unmasked, as Matcha's
+        noise). x0, mu: (B, n_feats, T); mask: (B, 1, T). Returns ``(loss, y)``."""
+        t = torch.rand(x0.shape[0], dtype=x0.dtype, device=x0.device,
+                       requires_grad=False)
+        t = torch.clamp(t, offset, 1.0 - offset)
+        eps = torch.randn(x0.shape, dtype=x0.dtype, device=x0.device,
+                          requires_grad=False)
+        x_start = mu + eps
+        return self.loss_cfm_t(x0, mask, mu, t, x_start, spk)
+
+    def loss_cfm_t(self, x1, mask, mu, t, x_start, spk=None):
+        """Matcha's ``BASECFM.compute_loss`` given ``t`` (B,) and the start ``x_start`` (its ``z``): the OT path
+        ``y = (1 - (1 - sigma_min) t) x_start + t x1``, the target ``u = x1 - (1 - sigma_min) x_start``, and the
+        loss ``sum((v(y) - u * mask)^2) / (sum(mask) * n_feats)`` (u masked, Matcha audit C3a)."""
+        sigma_min = self.objective["sigma_min"]
+        tt = t.view(-1, 1, 1)
+        y = (1 - (1 - sigma_min) * tt) * x_start + tt * x1
+        u = x1 - (1 - sigma_min) * x_start
+        loss = F.mse_loss(self.estimator(y, mask, mu, t, spk), u * mask, reduction="sum") / (
+            torch.sum(mask) * u.shape[1]
+        )
+        return loss, y
+
+    @torch.no_grad()
+    def sample_euler_cfm(self, z, mask, mu, n_timesteps, spk=None):
+        """G2 inference: Matcha's ``solve_euler`` from ``z`` (``GradTTS.forward``'s ``mu_y + eps / temperature``)
+        over ``linspace(0, 1, n_timesteps + 1)``, ``t`` expanded to (B,) for the U-Net. Deterministic: no draws.
+        Like Matcha's, the state is not re-masked (the estimator's output is masked; padded frames keep ``z``)."""
+        if isinstance(n_timesteps, bool) or not isinstance(n_timesteps, int) or n_timesteps < 1:
+            raise ValueError(f"n_timesteps must be an int >= 1, got {n_timesteps!r}")
+        t_span = torch.linspace(0, 1, n_timesteps + 1, device=mu.device)
+        t, dt = t_span[0], t_span[1] - t_span[0]
+        x = z
+        for step in range(1, len(t_span)):
+            dphi_dt = self.estimator(x, mask, mu, t.expand(x.shape[0]), spk)
+            x = x + dt * dphi_dt
+            t = t + dt
+            if step < len(t_span) - 1:
+                dt = t_span[step + 1] - t
+        return x

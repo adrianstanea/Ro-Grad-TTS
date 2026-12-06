@@ -47,7 +47,10 @@
   ``ml_sde`` (Popov et al.'s maximum-likelihood SDE solver) are G1's fast samplers (``gradtts_ro.model.samplers``,
   research/35 §3), with ``nfe`` model calls from t = 1 to 1e-3. Every solver starts from the same ``z``:
   ``temperature`` divides the terminal noise, ``z = mu_y + eps / temperature`` (upstream Grad-TTS), eps from the
-  item's generator; ML-SDE draws its per-step noise from that generator too. ``length_scale`` is 1, as in training;
+  item's generator; ML-SDE draws its per-step noise from that generator too. ``length_scale`` is 1, as in training.
+  A G2 export (its config sets ``model.objective``, docs/collab/contract/G2-brief.md) samples with ``native``/``euler``
+  only, both the CFM forward Euler from the same ``z``; the G1 solvers are refused before any item is synthesised
+  (``check_objective_solver``);
 - output: the decoder mel, float32 ``(80, T)``. Grad-TTS trains on the contract log-mels as they are
   (``mel_normalisation`` kind ``none``; tests/test_mel_contract.py checks the training extractor against
   ``CONTRACT_V1``), so nothing is undone.
@@ -90,6 +93,16 @@ def check_sampling(sampling: SamplingSpec) -> None:
     unused = [k for k in ("cfg_strength", "sway_coef", "top_k", "top_p") if getattr(sampling, k) is not None]
     if unused:
         raise ValueError(f"Grad-TTS has no {sorted(unused)}")
+
+
+def check_objective_solver(cfg: TrainConfig, sampling: SamplingSpec) -> None:
+    """G2: a ``model.objective`` (OT-CFM) export samples with native/euler (the CFM Euler) only; the G1 solvers
+    integrate the VP-SDE's score, which it doesn't learn. Every other export takes every solver."""
+    if cfg.model.objective is not None and sampling.solver not in ("native", "euler"):
+        raise ValueError(
+            f"solver {sampling.solver!r} is a score-diffusion solver (G1); a model.objective "
+            f"{cfg.model.objective.name} export samples with native/euler only"
+        )
 
 
 def speaker_row(export: Export, item: SynthItem) -> int | None:
@@ -235,6 +248,7 @@ class GradTTSBackend:
         if self.model is None:
             raise RuntimeError("load() an export first")
         check_sampling(sampling)
+        check_objective_solver(self.cfg, sampling)
         for item in items:  # each item is validated in full before it is synthesised
             row, enc = self._prepare(item)
             yield self._one(item, row, enc, sampling)

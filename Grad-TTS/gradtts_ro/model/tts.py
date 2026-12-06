@@ -21,11 +21,12 @@ from .utils import sequence_mask, generate_path, duration_loss, fix_len_compatib
 class GradTTS(BaseModule):
     def __init__(self, n_vocab, n_spks, spk_emb_dim, n_enc_channels, filter_channels, filter_channels_dp,
                  n_heads, n_enc_layers, enc_kernel, enc_dropout, window_size,
-                 n_feats, dec_dim, beta_min, beta_max, pe_scale, n_stress=0, dp_stress=None):
+                 n_feats, dec_dim, beta_min, beta_max, pe_scale, n_stress=0, dp_stress=None, objective=None):
         """``n_stress`` (S2): stress ids added to the phoneme embedding. ``dp_stress`` (S5, research/35 §2):
         ``(n, dim, seed)``, stress ids into the duration predictor only (``TextEncoder``). Either way the
         ``stress`` argument of ``forward``/``compute_loss`` carries the per-token ids; an S5 model routes them to the
-        duration predictor and gives the encoder none."""
+        duration predictor and gives the encoder none. ``objective`` (G2, docs/collab/contract/G2-brief.md) goes to the
+        decoder (``Diffusion``): None is score diffusion, unchanged."""
         super(GradTTS, self).__init__()
         self.n_vocab = n_vocab
         self.n_spks = n_spks
@@ -51,7 +52,7 @@ class GradTTS(BaseModule):
                                    n_enc_layers, enc_kernel, enc_dropout, window_size,
                                    spk_emb_dim, n_spks, n_stress, dp_stress=dp_stress)
         self.dp_stress = dp_stress is not None
-        self.decoder = Diffusion(n_feats, dec_dim, n_spks, spk_emb_dim, beta_min, beta_max, pe_scale)
+        self.decoder = Diffusion(n_feats, dec_dim, n_spks, spk_emb_dim, beta_min, beta_max, pe_scale, objective=objective)
 
     def _encode(self, x, x_lengths, spk, stress):
         """The text encoder, with ``stress`` routed: S5 gives the ids to the duration predictor only; every other arm

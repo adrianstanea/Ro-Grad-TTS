@@ -28,11 +28,14 @@ ARMS = {
     "round2_s2": ("factorised", 4),
     "round1_spk": ("none", 0),  # R1-spk (ADR 0019 D2): round1 plus speaker ids, research/collab/orch-a/10
     "round2_s5": ("factorised", 0),  # S5 (research/35 §2): R1-spk plus stress ids into the duration predictor only
+    "round3_g2": ("none", 0),  # G2 (research/35 §6): R1-spk with the decoder trained by OT-CFM (model.objective)
 }
 # The arms that condition on speaker ids (n_spks > 1): R1-spk, and S2 and S5, whose control is R1-spk (research/26
 # §3.1, research/35 §2).
-SPEAKER_ARMS = frozenset({"round1_spk", "round2_s2", "round2_s5"})
+SPEAKER_ARMS = frozenset({"round1_spk", "round2_s2", "round2_s5", "round3_g2"})
 DP_STRESS_ARMS = frozenset({"round2_s5"})  # the arms with model.dp_stress (and only they)
+G2_ARMS = frozenset({"round3_g2"})  # the arms with model.objective (and only they)
+G2_SIGMA_MIN = 1e-4  # round3_g2's sigma_min, exactly (THESIS, G2 brief §10 answer 1; Matcha configs/model/cfm)
 COMPILE_TARGETS = ("encoder", "decoder.estimator")
 
 
@@ -117,6 +120,15 @@ class DPStressConfig(_Strict):
     dim: PosInt
 
 
+class CFMObjective(_Strict):
+    """``model.objective`` (G2, research/35 §6, docs/collab/contract/G2-brief.md): the decoder (the same U-Net, no
+    new parameters) is trained with OT-CFM (Matcha's ``BASECFM.compute_loss``, from the start ``mu + eps``) instead of
+    score matching, and sampled with forward Euler. Unset (the default) is score diffusion, unchanged."""
+
+    name: Literal["cfm"]
+    sigma_min: Annotated[float, Field(gt=0, lt=1)]
+
+
 class ModelConfig(_Strict):
     n_enc_channels: PosInt
     filter_channels: PosInt
@@ -135,14 +147,16 @@ class ModelConfig(_Strict):
     spk_emb_dim: PosInt = Field(description="speaker embedding width (upstream Grad-TTS: 64)")
     out_size: Annotated[int, Field(ge=4, multiple_of=4, description="decoder crop in frames (2 U-Net downsamplings)")]
     dp_stress: DPStressConfig | None = Field(None, description="S5: stress ids into the duration predictor only")
+    objective: CFMObjective | None = Field(None, description="G2: the decoder's objective; unset = score diffusion")
 
     @model_serializer(mode="wrap")
-    def _omit_unset_dp_stress(self, handler):
-        """No ``dp_stress`` key while unset, so every other arm's resolved config, run identity and export config stay
-        what they were before S5."""
+    def _omit_unset(self, handler):
+        """No ``dp_stress`` or ``objective`` key while unset, so every other arm's resolved config, run identity and
+        export config stay what they were before S5 and G2."""
         data = handler(self)
-        if self.dp_stress is None:
-            data.pop("dp_stress", None)
+        for key in ("dp_stress", "objective"):
+            if getattr(self, key) is None:
+                data.pop(key, None)
         return data
 
     @property
@@ -171,7 +185,7 @@ class AdaptConfig(_Strict):
 
 class TrainConfig(_Strict):
     model_name: Literal["gradtts"]
-    arm: Literal["round1", "round1_marks", "round2_s2", "round1_spk", "round2_s5"]
+    arm: Literal["round1", "round1_marks", "round2_s2", "round1_spk", "round2_s5", "round3_g2"]
     seed: NonNegInt
     run_root: Name
     run_name: Name
@@ -183,6 +197,12 @@ class TrainConfig(_Strict):
 
     @model_validator(mode="after")
     def _consistent(self) -> "TrainConfig":
+        m = self.model
+        if m.objective is not None and (m.dp_stress is not None or m.n_stress > 0):
+            raise ValueError(
+                "model.objective (G2, OT-CFM) is its own arm: refused with model.dp_stress (S5) or model.n_stress > 0 "
+                "(S2)"
+            )
         if (self.data.stress_mode, self.model.n_stress) != ARMS[self.arm]:
             raise ValueError(
                 f"arm {self.arm} needs (stress_mode, n_stress) = {ARMS[self.arm]}, "
@@ -192,6 +212,16 @@ class TrainConfig(_Strict):
             raise ValueError(
                 f"arm {self.arm} {'needs' if self.arm in DP_STRESS_ARMS else 'takes no'} model.dp_stress "
                 "(S5: stress ids into the duration predictor only)"
+            )
+        if (m.objective is not None) != (self.arm in G2_ARMS):
+            raise ValueError(
+                f"arm {self.arm} {'needs' if self.arm in G2_ARMS else 'takes no'} model.objective "
+                "(G2: the decoder trained with OT-CFM)"
+            )
+        if self.arm in G2_ARMS and m.objective.sigma_min != G2_SIGMA_MIN:
+            raise ValueError(
+                f"arm {self.arm} needs model.objective.sigma_min = {G2_SIGMA_MIN} exactly (THESIS, G2 brief §10 answer "
+                f"1), got {m.objective.sigma_min}"
             )
         if (self.model.n_spks > 1) != (self.arm in SPEAKER_ARMS):
             raise ValueError(f"arm {self.arm} needs model.n_spks {'> 1' if self.arm in SPEAKER_ARMS else '= 1'}")

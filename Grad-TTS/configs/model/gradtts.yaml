@@ -16,3 +16,4 @@ out_size: 172  # fix_len_compatibility(2 * 22050 // 256): 2 s decoder crop
 n_spks: 1  # no speaker input; the speaker arms (round1_spk, round2_s2) set the number of training speakers
 spk_emb_dim: 64  # upstream Grad-TTS params.py; used only when n_spks > 1
 dp_stress: null  # S5 (experiment=round2_s5) sets {n: 4, dim: 64}; unset, the key is left out of the resolved config
+objective: null  # G2 (experiment=round3_g2) sets {name: cfm, sigma_min: 1.0e-4}; unset, the key is left out too
