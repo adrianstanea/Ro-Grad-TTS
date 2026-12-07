@@ -14,7 +14,10 @@ CRITERIA (fixed before these tests were run):
   ``ro_tts_train.Engine`` compiles them) gives, on the same weights, batch and draws (train mode, ``compute_loss``,
   out_size 172, torch and Python seeds 5), the same three losses as eager within ``rtol=1e-5, atol=1e-6``
   (``torch.testing.assert_close``; fp32, so only reassociation in fused kernels may differ), and the compiled
-  ``cfm_loss`` is finite. The tolerance is fixed here, before any compiled run.
+  ``cfm_loss`` is finite. The tolerance is fixed here, before any compiled run. On the CPU this is a strict xfail
+  (``BackendCompilerFailed``): CPU inductor in bogdan/ro-tts-gradtts (torch 2.6.0a0 nv24.12) cannot compile the
+  U-Net with dynamic shapes for R1-spk either (``cannot determine truth value of Relational``; the encoder alone
+  compiles; staria g2v4dev2-logs/diag.log, sha256 9bee75d6...79aa), so the check is the V100's.
 - **(iii) fp32 everywhere.** round3_g2's resolved config trains with ``engine.mixed_precision: "no"``; every
   parameter is float32; in one training ``compute_loss`` and one NFE-4 synthesis, every tensor input and the output
   of every ``decoder.estimator`` call are float32 (``t`` included), and the three losses and the mel are float32.
@@ -87,6 +90,12 @@ def test_i_cuda_rng_after_build_is_r1spks():
 # === (ii) compile ==================================================================================================
 
 
+@pytest.mark.xfail(
+    DEVICE == "cpu",
+    raises=torch._dynamo.exc.BackendCompilerFailed,
+    strict=True,
+    reason="CPU inductor can't compile the Grad-TTS U-Net with dynamic shapes (R1-spk too): the V100 check",
+)
 def test_ii_compiled_losses_match_eager():
     c, _, model, _ = build_arm("round3_g2", "compile=inductor")
     assert tuple(c.engine.compile_targets) == ("encoder", "decoder.estimator")
