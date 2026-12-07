@@ -96,19 +96,31 @@ def test_i_cuda_rng_after_build_is_r1spks():
     strict=True,
     reason="CPU inductor can't compile the Grad-TTS U-Net with dynamic shapes (R1-spk too): the V100 check",
 )
-def test_ii_compiled_losses_match_eager():
+@pytest.mark.parametrize("mode", ["train", "eval"])
+def test_ii_compiled_losses_match_eager(mode, monkeypatch):
+    """Changed after the V100 P-gate run (2026-12-07, GPU 7, fork e7d50ab, log sha256 b611e821...): in train mode the
+    compiled encoder's dropout draws from inductor's own RNG, not eager's, so the first version compared two random
+    streams (dur 7.3e-2 apart). Diagnosis on GPU 6 (log sha256 20c437d5...): with inductor's ``fallback_random`` the
+    compiled losses are 2.2e-7 from eager's (R1-spk the same), and in eval mode, default config, 2.5e-7. So: train
+    mode with ``fallback_random`` (the same random stream), and eval mode with the default config (the config training
+    uses, no random ops in the graph). The tolerance is unchanged."""
+    import torch._inductor.config
+
+    torch._dynamo.reset()
+    if mode == "train":
+        monkeypatch.setattr(torch._inductor.config, "fallback_random", True)
     c, _, model, _ = build_arm("round3_g2", "compile=inductor")
     assert tuple(c.engine.compile_targets) == ("encoder", "decoder.estimator")
     if DEVICE == "cuda":
         torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark = True, False
-    model = model.to(DEVICE).train()
+    model = model.to(DEVICE).train(mode == "train")
     b = _batch()
     eager = [x.detach() for x in _losses(model, b)]
     for name in c.engine.compile_targets:  # as ro_tts_train.Engine compiles them
         sub = model.get_submodule(name)
         sub.forward = torch.compile(sub.forward, dynamic=c.engine.compile_dynamic, backend=c.engine.compile_backend)
     compiled = [x.detach() for x in _losses(model, b)]
-    print(f"(ii) {DEVICE}: eager {[float(x) for x in eager]} compiled {[float(x) for x in compiled]}")
+    print(f"(ii) {DEVICE} {mode}: eager {[float(x) for x in eager]} compiled {[float(x) for x in compiled]}")
     assert torch.isfinite(compiled[2])
     for name, e, k in zip(("dur", "prior", "cfm_loss"), eager, compiled, strict=True):
         torch.testing.assert_close(k, e, rtol=COMPILE_RTOL, atol=COMPILE_ATOL, msg=lambda m, n=name: f"{n}: {m}")
