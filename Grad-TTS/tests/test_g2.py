@@ -186,7 +186,10 @@ G2A_SEEDS = (11, 12)
 G2A_NFES = (4, 10)
 # computed by `python tests/test_g2.py g2a` (bitwise equality to Matcha asserted first, every case) against the
 # reference at blob 07834c3f, in bogdan/ro-tts-gradtts:latest on staria, CPU, 2026-12-06 (log
-# /home/staria/bogdan/verify/g2v-dev-logs/t2.log, a development tree; re-checked in the fresh archive tree)
+# /home/staria/bogdan/verify/g2v-dev-logs/t2.log, a development tree; re-checked in the fresh archive tree).
+# Image-dependent (REVIEW collab/review 1798cf1): these hashes reproduce only in that image's torch build (NGC
+# 2.6.0a0); other torch builds give other float rounding, so test_g2a_port_outputs_pinned fails outside it. The
+# image-independent check is test_g2a_port_is_matcha_bit_for_bit (ours equals the reference in the same process).
 G2A_SHA256 = {
     (16, 3): "badca73da1503b7efc4ededbac21a6983efd962467045901d203a68e48b08ed5",
     (16, 1): "e11b30ef999ce268f6303e3ca167945708004cb78bd30e6590d6d0f20fa4181c",
@@ -502,6 +505,8 @@ def test_g2a_port_is_matcha_bit_for_bit(matcha, n_spks, batch):
 
 @pytest.mark.parametrize(("n_spks", "batch"), G2A_CASES)
 def test_g2a_port_outputs_pinned(n_spks, batch):
+    """The G2A outputs equal the pinned hashes. Valid only in bogdan/ro-tts-gradtts (torch 2.6.0a0, NGC): the pins
+    are that build's float rounding and differ under other torch builds (see G2A_SHA256)."""
     assert _sha_tensors(g2a_outputs(ours(n_spks), n_spks, batch)) == G2A_SHA256[n_spks, batch]
 
 

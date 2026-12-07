@@ -26,7 +26,13 @@ HIFIGAN_CHECKPT = './checkpts/hifigan.pt'
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(
+        epilog="CLI change (G2, 6ba548e): --objective is required, with no default. The upstream command for the "
+        "published score-diffusion models is now `python inference.py -f <texts> -c <checkpoint> -o score`. It is "
+        "required on purpose: a bare state dict can't say how its decoder was trained (G2's cfm weights have R1-spk's "
+        "names and shapes), so a default could sample a cfm checkpoint with the score sampler silently "
+        "(REVIEW collab/review 1798cf1)."
+    )
     parser.add_argument('-f', '--file', type=str, required=True, help='path to a file with texts to synthesize')
     parser.add_argument('-c', '--checkpoint', type=str, required=True, help='path to a checkpoint of Grad-TTS')
     parser.add_argument('-t', '--timesteps', type=int, required=False, default=10, help='number of timesteps of reverse diffusion')
