@@ -62,8 +62,8 @@ the start ``x_start = mu + eps`` and sampled with forward Euler over ``linspace(
   decoder with the export's ``model.objective`` and synthesises through ``sample_euler_cfm`` (never
   ``reverse_diffusion``); the same weights under the R1-spk config go through ``reverse_diffusion``; a
   ``config_path`` whose ``objective`` contradicts the export's is refused; a round3_g2 engine checkpoint (no config
-  in it) is refused unless the config states the objective, and then samples with the CFM Euler. ``inference.py`` (a bare state dict, the
-  upstream script) requires an explicit ``--objective score|cfm``.
+  in it) is refused unless the config states the objective, and then samples with the CFM Euler. ``inference.py``
+  (a bare state dict, the upstream script) requires an explicit ``--objective score|cfm``.
 - **Adaptation bases (``GradTTSAdapter.check_init``).** A G2 engine checkpoint records its arm (the adapter state:
   ``arm``, G2 only, so the other arms' checkpoints are unchanged). round3_g2 refuses a base whose arm it can't read
   (an R1-spk engine checkpoint file, bare weights); round1_spk refuses a round3_g2 engine checkpoint file; round3_g2
@@ -913,8 +913,7 @@ def _pipeline(tmp_path, monkeypatch, model_path: Path, **config):
     monkeypatch.setattr(pipeline, "HiFiGAN", _StubVocoder)
     torch.save({"generator": {}}, tmp_path / "vocoder.pt")
     (tmp_path / "vocoder.json").write_text("{}")
-    tiny = {"n_enc_channels": 32, "filter_channels": 64, "filter_channels_dp": 32, "n_enc_layers": 1, "dec_dim": 16,
-            "spk_emb_dim": 16}  # fmt: skip  (TINY's dims)
+    tiny = {k.removeprefix("model."): int(v) for k, v in (o.split("=") for o in TINY)}  # the export's dims
     (tmp_path / "config.json").write_text(json.dumps(pipeline.DEFAULT_CONFIG | tiny | config))
     pipe = pipeline.GradTTSRomanian.from_local(
         model_path, tmp_path / "vocoder.pt", tmp_path / "vocoder.json", tmp_path / "config.json", device="cpu"
