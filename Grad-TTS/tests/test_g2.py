@@ -696,11 +696,13 @@ def test_g2c_model_refusals():
     dec = g2.decoder
     z = torch.zeros(1, 80, 8)
     mask = torch.ones(1, 1, 8)
+    spk = torch.zeros(1, 64)  # a valid call but for the refused argument: a missing refusal would sample
     with pytest.raises(ValueError, match="stoc"):
-        dec(z, mask, z, 4, stoc=True)
+        dec(z, mask, z, 4, stoc=True, spk=spk)
     for n in (0, -1, 2.0, True, torch.tensor(4.0), np.int64(0)):
         with pytest.raises(ValueError, match="n_timesteps"):
-            dec(z, mask, z, n)
+            dec(z, mask, z, n, spk=spk)
+    dec(z, mask, z, 2, spk=spk)  # the same call with a valid NFE samples
 
 
 def test_g2c_nfe_takes_any_integer_type():
