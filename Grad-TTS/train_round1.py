@@ -89,8 +89,9 @@ def main() -> int:
 
     dataset = TextMelDataset(p.train_filelist_path, None, p.add_blank, p.n_fft, p.n_feats, p.sample_rate,
                              p.hop_length, p.win_length, p.f_min, p.f_max, stress_mode=p.stress_mode)
-    # Seed after building the dataset: TextMelDataset reseeds Python's global RNG with params.seed,
-    # which would otherwise make every --seed share the same crop offsets (random.choice in compute_loss).
+    # Seed after building the dataset. Before A6 TextMelDataset reseeded Python's global RNG with params.seed, which
+    # would have made every --seed share the same crop offsets (random.choice in compute_loss); it no longer touches
+    # the global RNG, and this order keeps the gate reference's trajectory unchanged.
     random.seed(args.seed)
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)

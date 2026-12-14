@@ -7,6 +7,8 @@
 # MIT License for more details.
 
 import json
+import random
+
 import numpy as np
 from tqdm import tqdm
 from scipy.io.wavfile import write
@@ -142,6 +144,9 @@ def main():
     test_dataset = TextMelDataset(valid_filelist_path, global_backend, add_blank,
                                   n_fft, n_feats, sample_rate, hop_length,
                                   win_length, f_min, f_max, stress_mode=params.stress_mode)
+    # A6: the datasets no longer reseed Python's global RNG (it was random.seed(params.seed) in each), which the
+    # decoder crops (random.choice in compute_loss) draw from: seed it here instead.
+    random.seed(random_seed)
 
     print('Initializing model...')
     model = GradTTS(nsymbols, 1, None, n_enc_channels, filter_channels, filter_channels_dp,

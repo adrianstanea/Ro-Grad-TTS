@@ -6,8 +6,8 @@
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 # MIT License for more details.
 
-import json
 import random
+from pathlib import Path
 
 import numpy as np
 import soundfile as sf
@@ -15,8 +15,12 @@ import torch
 from gradtts_ro.model.utils import fix_len_compatibility
 from gradtts_ro.text_processing import cleaned_text_to_sequence, symbols, text_to_phoneme
 from gradtts_ro.vocoder.meldataset import mel_spectrogram
-from params import seed as random_seed
+from ro_tts_data.contracts import read_manifest_rows
 from utils import intersperse, parse_filelist
+
+# Was params.seed (params.py), a constant and not the run seed; kept so the data order stays unchanged (A6). The
+# engine's sampler permutes the shuffled rows with the run seed, so each seed still gets its own order.
+MANIFEST_SHUFFLE_SEED = 37
 
 
 def load_audio(filepath):
@@ -38,8 +42,10 @@ class TextMelDataset(torch.utils.data.Dataset):
         # must be in it.
         self.manifest = str(filelist_path).endswith('.jsonl')
         if self.manifest:
-            with open(filelist_path, encoding='utf-8') as fh:
-                self.filepaths_and_text = [json.loads(line) for line in fh if line.strip()]
+            # A6: rows validated by the shared manifest contract (a bad row is refused, naming <path>:<line>);
+            # exclude_unset keeps each dict key-identical to the JSON line (optional keys left out stay out).
+            self.filepaths_and_text = [r.model_dump(exclude_unset=True)
+                                       for r in read_manifest_rows(Path(filelist_path))]
             self.stress_mode = stress_mode or 'none'
         else:
             if speaker_ids is not None:
@@ -65,8 +71,8 @@ class TextMelDataset(torch.utils.data.Dataset):
         self.win_length = win_length
         self.f_min = f_min
         self.f_max = f_max
-        random.seed(random_seed)
-        random.shuffle(self.filepaths_and_text)
+        # A6: a private generator: the same permutation as random.seed(37); random.shuffle(...), global RNG untouched
+        random.Random(MANIFEST_SHUFFLE_SEED).shuffle(self.filepaths_and_text)
 
     def get_pair(self, filepath_and_text):
         if self.manifest:
@@ -171,8 +177,7 @@ class TextMelSpeakerDataset(torch.utils.data.Dataset):
         self.f_min = f_min
         self.f_max = f_max
         self.add_blank = add_blank
-        random.seed(random_seed)
-        random.shuffle(self.filelist)
+        random.Random(MANIFEST_SHUFFLE_SEED).shuffle(self.filelist)  # A6, as TextMelDataset
 
     def get_triplet(self, line):
         filepath, text, speaker = line[0], line[1], line[2]
