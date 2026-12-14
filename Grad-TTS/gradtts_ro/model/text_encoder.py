@@ -136,7 +136,6 @@ class MultiHeadAttention(BaseModule):
         self.heads_share = heads_share
         self.proximal_bias = proximal_bias
         self.p_dropout = p_dropout
-        self.attn = None
 
         self.k_channels = channels // n_heads
         self.conv_q = torch.nn.Conv1d(channels, channels, 1)
@@ -164,7 +163,7 @@ class MultiHeadAttention(BaseModule):
         k = self.conv_k(c)
         v = self.conv_v(c)
 
-        x, self.attn = self.attention(q, k, v, mask=attn_mask)
+        x, _ = self.attention(q, k, v, mask=attn_mask)  # A7 (d): the map is not kept
 
         x = self.conv_o(x)
         return x
@@ -366,7 +365,9 @@ class TextEncoder(BaseModule):
         elif stress is not None:
             raise ValueError("S5 (model.dp_stress): stress ids go to the duration predictor only, not the encoder")
         x = self.emb(x)
-        if self.stress_emb is not None and stress is not None:
+        if self.stress_emb is not None:
+            if stress is None:  # A7 (b): was skipped silently, giving a stress arm without its input
+                raise ValueError("this encoder has stress embeddings (n_stress > 0); got stress=None")
             x = x + self.stress_emb(stress)
         x = x * math.sqrt(self.n_channels)
         x = torch.transpose(x, 1, -1)

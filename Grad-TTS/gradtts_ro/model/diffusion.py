@@ -261,7 +261,7 @@ class Diffusion(BaseModule):
         self.objective = check_objective(objective)
 
         self.estimator = GradLogPEstimator2d(dim, n_spks=n_spks,
-                                             spk_emb_dim=spk_emb_dim,
+                                             spk_emb_dim=spk_emb_dim, n_feats=n_feats,  # A7 (g)
                                              pe_scale=pe_scale)
 
     def forward_diffusion(self, x0, mask, mu, t):

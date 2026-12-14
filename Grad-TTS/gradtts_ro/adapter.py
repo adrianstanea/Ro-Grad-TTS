@@ -33,7 +33,7 @@ import torch
 
 from gradtts_ro.config import G2_ARMS, SPEAKER_ARMS, TrainConfig
 from gradtts_ro.model import GradTTS
-from gradtts_ro.text_processing import symbols
+from gradtts_ro.vocab import N_VOCAB
 from ro_tts_data.mel_contract import CONTRACT_V1, MelNormalisation
 from ro_tts_data.speakers import SpeakerMap
 from ro_tts_frontend import FRONTEND_VERSION
@@ -70,7 +70,7 @@ class GradTTSAdapter(TrainAdapter):
         c = self.cfg.model
         # no speaker input (n_spks=1, no speaker embedding) as in train_round1.py, or the R1-spk ids
         model = GradTTS(
-            len(symbols) + 1,  # + the blank token, id len(symbols)
+            N_VOCAB,  # the legacy table + the blank token (gradtts_ro.vocab)
             self.speakers.n_rows if self.speakers else 1,
             c.spk_emb_dim if self.speakers else None,
             c.n_enc_channels,

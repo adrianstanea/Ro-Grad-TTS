@@ -5,7 +5,7 @@
 ``TrainConfig`` and adapter, ``strict=True``, in eval mode. ``synthesise`` runs one item at a time:
 
 - text: ``ro_tts_frontend.normalize`` -> ``RomanianPhonemizer`` -> ``encode(stress_mode, add_blank,
-  blank_id=len(symbols))``, exactly the manifest phonemes (``ro_tts_data.manifest``) and ``data.py``'s
+  blank_id=BLANK_ID)``, exactly the manifest phonemes (``ro_tts_data.manifest``) and ``data.py``'s
   ``TextMelDataset.get_pair`` that training used;
 - S2 stress (``factorised``): an export trained on A4′ labels (research/26 A4 and A15; ``frontend.stress_labeller``)
   gets its stress ids (0-3, 3 unknown) from the A4′ labeller run on the item text
@@ -65,7 +65,7 @@ import torch
 from gradtts_ro.adapter import FRONTEND_NAME, GradTTSAdapter
 from gradtts_ro.config import TrainConfig
 from gradtts_ro.model import samplers
-from gradtts_ro.text_processing import symbols
+from gradtts_ro.vocab import BLANK_ID
 from ro_tts_frontend import FRONTEND_VERSION, RomanianPhonemizer, encode, normalize
 from ro_tts_frontend.oracle import StressOverrideRefused, stress_override_phonemes
 from ro_tts_frontend.s2_labels import A4_RULE, StressLabeller, encode_labelled
@@ -238,10 +238,10 @@ class GradTTSBackend:
         if self._labelled:  # S2 on A4′ labels: the labeller's stress, the oracle's on override targets
             labels = self.stress_labeller.labels(text)
             enc = encode_labelled(
-                text, phonemes, labels, targets=stress_override, add_blank=add_blank, blank_id=len(symbols)
+                text, phonemes, labels, targets=stress_override, add_blank=add_blank, blank_id=BLANK_ID
             )
         else:
-            enc = encode(phonemes, text, stress_mode=mode, add_blank=add_blank, blank_id=len(symbols))
+            enc = encode(phonemes, text, stress_mode=mode, add_blank=add_blank, blank_id=BLANK_ID)
         return enc.tokens, enc.stress
 
     def synthesise(self, items: Sequence[SynthItem], sampling: SamplingSpec) -> Iterator[SynthOutput]:

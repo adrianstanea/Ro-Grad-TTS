@@ -13,7 +13,8 @@ import numpy as np
 import soundfile as sf
 import torch
 from gradtts_ro.model.utils import fix_len_compatibility
-from gradtts_ro.text_processing import cleaned_text_to_sequence, symbols, text_to_phoneme
+from gradtts_ro.text_processing import cleaned_text_to_sequence, text_to_phoneme
+from gradtts_ro.vocab import BLANK_ID
 from gradtts_ro.vocoder.meldataset import mel_spectrogram
 from ro_tts_data.contracts import read_manifest_rows
 from utils import intersperse, parse_filelist
@@ -80,10 +81,10 @@ class TextMelDataset(torch.utils.data.Dataset):
             row = filepath_and_text
             if self.stress_labels is not None:
                 enc = self.stress_labels.encode(row['id'], row['phonemes'], row['text'],
-                                                add_blank=self.add_blank, blank_id=len(symbols))
+                                                add_blank=self.add_blank, blank_id=BLANK_ID)
             else:
                 enc = encode(row['phonemes'], row['text'], stress_mode=self.stress_mode,
-                             add_blank=self.add_blank, blank_id=len(symbols))
+                             add_blank=self.add_blank, blank_id=BLANK_ID)
             return torch.IntTensor(enc.tokens), self.get_mel(row['audio']), torch.LongTensor(enc.stress)
         filepath, text = filepath_and_text[0], filepath_and_text[1]
         phoneme = self.get_phonemes(text, add_blank=self.add_blank)
@@ -104,7 +105,7 @@ class TextMelDataset(torch.utils.data.Dataset):
         phoneme = text_to_phoneme(text, self.phonemizer)
         phoneme = cleaned_text_to_sequence(phoneme)
         if self.add_blank:
-            phoneme = intersperse(phoneme, len(symbols))  # add a blank token, whose id number is len(symbols)
+            phoneme = intersperse(phoneme, BLANK_ID)  # add the blank token (gradtts_ro.vocab)
         phoneme = torch.IntTensor(phoneme)
         return phoneme
 
@@ -197,7 +198,7 @@ class TextMelSpeakerDataset(torch.utils.data.Dataset):
         phoneme = text_to_phoneme(text, self.phonemizer)
         phoneme = cleaned_text_to_sequence(phoneme)
         if self.add_blank:
-            phoneme = intersperse(phoneme, len(symbols))  # add a blank token, whose id number is len(symbols)
+            phoneme = intersperse(phoneme, BLANK_ID)  # add the blank token (gradtts_ro.vocab)
         phoneme = torch.IntTensor(phoneme)
         return phoneme
 
