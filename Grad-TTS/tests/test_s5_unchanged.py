@@ -38,6 +38,7 @@ import torch
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "tests"))
+from pinned_threads import RECORDED_THREADS  # noqa: E402
 os.environ.pop("GRADTTS_ARM", None)
 
 import train_engine  # noqa: E402
@@ -195,10 +196,12 @@ def test_existing_arm_unchanged(arm):
     assert observe(arm) == {k: EXPECTED[k][arm] for k in ("state", "rng", "config", "identity")}
 
 
+@pytest.mark.cpu_threads(RECORDED_THREADS)  # tests/pinned_threads.py
 def test_round1_spk_step0_unchanged():
     assert observe_step0() == EXPECTED["step0_round1_spk"]
 
 
+@pytest.mark.cpu_threads(RECORDED_THREADS)  # tests/pinned_threads.py
 @needs_manifest
 def test_round1_spk_export_and_backend_mel_unchanged(tmp_path):
     assert observe_r1spk_inference(tmp_path) == EXPECTED["r1spk_inference"]

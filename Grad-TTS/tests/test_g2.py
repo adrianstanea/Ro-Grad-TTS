@@ -106,6 +106,7 @@ from pydantic import ValidationError
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
+from pinned_threads import RECORDED_THREADS  # noqa: E402
 
 from _g2_probe import ARMS, batch_for, fingerprint, probe  # noqa: E402
 from _g2_probe import build as build_arm  # noqa: E402
@@ -205,6 +206,7 @@ def _sha_tensors(named: dict) -> str:
 # === D0 ============================================================================================================
 
 
+@pytest.mark.cpu_threads(RECORDED_THREADS)  # tests/pinned_threads.py
 @pytest.mark.parametrize("arm", ARMS)
 def test_d0_flag_off_is_the_base_commit(arm):
     assert probe(arm) == D0_BASE[arm]
@@ -498,11 +500,13 @@ def matcha():
     return load_matcha(path)
 
 
+@pytest.mark.cpu_threads(RECORDED_THREADS)  # tests/pinned_threads.py
 @pytest.mark.parametrize(("n_spks", "batch"), G2A_CASES)
 def test_g2a_port_is_matcha_bit_for_bit(matcha, n_spks, batch):
     assert g2a_compare(matcha, n_spks, batch) == G2A_SHA256[n_spks, batch]
 
 
+@pytest.mark.cpu_threads(RECORDED_THREADS)  # tests/pinned_threads.py
 @pytest.mark.parametrize(("n_spks", "batch"), G2A_CASES)
 def test_g2a_port_outputs_pinned(n_spks, batch):
     """The G2A outputs equal the pinned hashes. Valid only in bogdan/ro-tts-gradtts (torch 2.6.0a0, NGC): the pins
