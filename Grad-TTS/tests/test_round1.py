@@ -58,12 +58,16 @@ def test_blank_is_last_symbol_and_baseline_has_no_stress():
 
 
 def test_s2_starts_identical_to_baseline():
+    """The zero-initialised stress table makes S2 at init equal to all-zero stress ids; ``stress=None`` is refused
+    (A7 (b), umbrella docs/collab/contract/A7-batch-brief.md: it used to skip the table silently)."""
     _, b = _data("factorised")
     assert int((b["stress"] == 1).sum()) > 0
     enc = _model(3).encoder.eval()
     with torch.no_grad():
         a = enc(b["x"], b["x_lengths"], None, b["stress"])
-        c = enc(b["x"], b["x_lengths"], None, None)
+        c = enc(b["x"], b["x_lengths"], None, torch.zeros_like(b["stress"]))
+        with pytest.raises(ValueError, match=r"n_stress > 0\); got stress=None"):
+            enc(b["x"], b["x_lengths"], None, None)
     for u, v in zip(a, c):
         assert torch.equal(u, v)
 

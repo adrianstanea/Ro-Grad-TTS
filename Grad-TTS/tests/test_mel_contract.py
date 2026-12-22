@@ -41,7 +41,10 @@ def pipeline_mel(tmp_path_factory):
     wav = d / "probe.wav"
     probe = mel_contract_probe()
     sf.write(wav, probe, CONTRACT_V1.sample_rate, subtype="FLOAT")  # lossless for float32
-    (d / "train.jsonl").write_text(json.dumps({"audio": str(wav)}) + "\n", encoding="utf-8")
+    # a complete ManifestRow (ro_tts_data.contracts): the A6 loader validates every row
+    row = {"id": "probe", "speaker": "probe", "audio": str(wav), "audio_source": "original", "text": "probe",
+           "text_seen_in_train": False}
+    (d / "train.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
     cfg = train_engine.load_config(["experiment=round1", f"data.manifest_dir={d}"])
     mel = train_engine.build_dataset(cfg, None).get_mel(str(wav))
     assert mel.dtype == torch.float32 and mel.device.type == "cpu"

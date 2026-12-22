@@ -171,7 +171,8 @@ def s2_data(tmp_path):
     for k, r in enumerate(ROWS):
         wav = wavs / f"{r['id']}.wav"
         sf.write(wav, 0.1 * np.sin(np.arange(6000) * (0.05 + 0.01 * k)).astype(np.float32), 22050)
-        rows.append(r | {"audio": str(wav)})
+        # complete ManifestRows (ro_tts_data.contracts): the A6 loader validates every row
+        rows.append(r | {"audio": str(wav), "audio_source": "original", "text_seen_in_train": False})
     manifests = tmp_path / "manifests"
     manifests.mkdir()
     for split in ("train", "val"):
