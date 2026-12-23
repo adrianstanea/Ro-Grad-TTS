@@ -1,8 +1,10 @@
 """A7 latent traps (docs/collab/contract/A7-batch-brief.md §2), gates-first: red at the pre-change commit, green after.
 
-(b) an encoder with ``n_stress > 0`` refuses ``stress=None``; (d) ``MultiHeadAttention`` keeps no attention map;
-(g) ``Diffusion`` passes ``n_feats`` to its estimator. Each fix is a no-op for every registered arm: the pinned
-digests below were taken at the pre-change code and must not move.
+(b) an encoder with ``n_stress > 0`` refuses ``stress=None``; (g) ``Diffusion`` passes ``n_feats`` to its estimator.
+Each fix is a no-op for every registered arm: the pinned digests below were taken at the pre-change code and must not
+move. (d) (``MultiHeadAttention`` keeping no attention map) is dropped (A7 ruling "bitwise or drop"): eager values were
+unchanged, but under compile it changed the encoder's trajectory from step 2 (OPEN_QUESTIONS #7, 2026-12-23;
+tests/test_a6_compiled_trajectory.py), so the module keeps the map as at Round 1.
 """
 import hashlib
 import sys
@@ -46,7 +48,7 @@ def test_no_stress_encoder_still_takes_none():
     _encoder(0)(x, lengths, stress=None)
 
 
-# (b), (d): the values every path computes are unchanged (digests taken at the pre-change code)
+# (b): the values every path computes are unchanged (digests taken at the pre-change code)
 OUT_SHA = {0: "2dbb19378fc5805412a5ffce5b71a1acc0eeaf4704035348dc093048536caf74", 4: "890c1c38224d619f563cb9251f6ade6dccc6ec4277e0dc83fcb5acc894b4880e"}
 
 
@@ -58,14 +60,14 @@ def test_encoder_outputs_unchanged(n_stress):
     assert _sha(*out) == OUT_SHA[n_stress]
 
 
-# (d)
-def test_attention_keeps_no_map():
+# (d) dropped: the attention map is kept, as at Round 1 (3e4cf75)
+def test_attention_keeps_its_map_as_round1():
     x, lengths, _ = _batch()
     enc = _encoder(0)
     with torch.no_grad():
         enc(x, lengths)
     mhas = [m for m in enc.modules() if isinstance(m, MultiHeadAttention)]
-    assert mhas and not any(hasattr(m, "attn") for m in mhas)
+    assert mhas and all(isinstance(m.attn, torch.Tensor) for m in mhas)
 
 
 # (g)

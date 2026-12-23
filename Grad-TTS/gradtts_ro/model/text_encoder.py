@@ -97,13 +97,17 @@ class DurationPredictor(BaseModule):
         self.norm_2 = LayerNorm(filter_channels)
         self.proj = torch.nn.Conv1d(filter_channels, 1, 1)
         self.extra_channels = extra_channels
+        # A Python bool, set once: torch 2.6 dynamo traces int module attributes symbolically, so a check on
+        # `self.extra_channels == 0` in forward broke the compiled encoder's graph and changed its dropout draws
+        # (OPEN_QUESTIONS #7, 2026-12-23; tests/test_a6_compiled_trajectory.py).
+        self.has_extra = bool(extra_channels > 0)
         if extra_channels > 0:
             self.conv_1_extra = torch.nn.Parameter(torch.zeros(filter_channels, extra_channels, kernel_size))
 
     def forward(self, x, x_mask, extra=None):
         """x: (B, in_channels, T_text); x_mask: (B, 1, T_text); extra: (B, extra_channels, T_text), required exactly
         when ``extra_channels > 0``. Returns logw (B, 1, T_text)."""
-        if (extra is None) != (self.extra_channels == 0):
+        if (extra is None) == self.has_extra:
             raise ValueError(
                 f"this duration predictor takes {self.extra_channels} extra input channels; got "
                 f"{'none' if extra is None else tuple(extra.shape)}"
@@ -136,6 +140,7 @@ class MultiHeadAttention(BaseModule):
         self.heads_share = heads_share
         self.proximal_bias = proximal_bias
         self.p_dropout = p_dropout
+        self.attn = None
 
         self.k_channels = channels // n_heads
         self.conv_q = torch.nn.Conv1d(channels, channels, 1)
@@ -163,7 +168,8 @@ class MultiHeadAttention(BaseModule):
         k = self.conv_k(c)
         v = self.conv_v(c)
 
-        x, _ = self.attention(q, k, v, mask=attn_mask)  # A7 (d): the map is not kept
+        # A7 (d) (not keeping the map) is dropped: under compile it was not bitwise (OPEN_QUESTIONS #7, 2026-12-23)
+        x, self.attn = self.attention(q, k, v, mask=attn_mask)
 
         x = self.conv_o(x)
         return x
