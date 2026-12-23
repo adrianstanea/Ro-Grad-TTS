@@ -18,10 +18,19 @@ as JSON:
   lives in, so a base's export path in an adaptation's ``init_from`` too) as ``<WORK>`` in the resolved config. The
   export file's own sha256 is therefore not pinned: it holds that path, the fork commit and the image id.
 
+``--compile-encoder`` (the compiled-encoder trajectory, tests/test_a6_compiled_trajectory.py; OPEN_QUESTIONS #7,
+2026-12-23): the same run with ``compile=eager`` replaced by ``engine.compile_targets=[encoder]`` (the round's inductor
+backend on the encoder only, the target CPU inductor can compile; the bare arms compile ``[encoder, decoder.estimator]``,
+configs/compile/inductor.yaml), ``--steps`` steps and only the final export. Its records add ``dynamo``: dynamo's
+``unique_graphs`` and ``calls_captured`` counts (a graph break splits a compiled target into more graphs; in this torch
+build dynamo's ``graph_break`` counter stays empty for the breaks seen, so the graph counts are pinned). An eager run misses changes that act only under compile: a graph break in a compiled
+target changes how the compiled graphs draw dropout random numbers, and so the trajectory, without changing any eager
+value.
+
 Only digests and floats are written: no utterance id, text or path. Usage (inside the arm's container, CPU):
 
     python tests/a6_trajectory.py <arm> <run root> <out.json> [--train <split>] [--adapt <set> --init-from <export>]
-        [--manifest-dir <dir>]
+        [--manifest-dir <dir>] [--compile-encoder --steps <n>]
 """
 
 from __future__ import annotations
@@ -123,18 +132,19 @@ def hexed(row: dict) -> dict:
 
 
 def overrides(arm: str, run_root: Path, train: str | None, init_from: Path | None, adapt: str | None,
-              manifest_dir: Path | None = None) -> list[str]:  # fmt: skip
+              manifest_dir: Path | None = None, *, steps: int = STEPS, export_steps: tuple[int, ...] = EXPORT_STEPS,
+              compile_encoder: bool = False) -> list[str]:  # fmt: skip
     out = [
         f"experiment={arm}",
         f"seed={SEED}",
         f"run_root={run_root}",
-        f"engine.max_steps={STEPS}",
+        f"engine.max_steps={steps}",
         "engine.log_every=1",
-        f"engine.export_steps=[{','.join(map(str, EXPORT_STEPS))}]",
-        f"engine.save_every={STEPS}",
+        f"engine.export_steps=[{','.join(map(str, export_steps))}]",
+        f"engine.save_every={steps}",
         "engine.mixed_precision=no",
         "engine.experiment=null",
-        "compile=eager",
+        "engine.compile_targets=[encoder]" if compile_encoder else "compile=eager",
         *ARM_INPUTS[arm],
     ]
     if adapt is not None:
@@ -147,7 +157,8 @@ def overrides(arm: str, run_root: Path, train: str | None, init_from: Path | Non
 
 
 def trajectory(arm: str, run_root: Path, *, train: str | None = VAL_SPLIT, init_from: Path | None = None,
-               adapt: str | None = None, manifest_dir: Path | None = None) -> dict:  # fmt: skip
+               adapt: str | None = None, manifest_dir: Path | None = None, n_steps: int = STEPS,
+               compile_encoder: bool = False) -> dict:  # fmt: skip
     """Train ``arm`` (or its ``adapt`` adaptation from ``init_from``) in this process and return its records."""
     import torch
 
@@ -157,8 +168,11 @@ def trajectory(arm: str, run_root: Path, *, train: str | None = VAL_SPLIT, init_
     os.environ.pop("MLFLOW_TRACKING_URI", None)
     assert not torch.cuda.is_available(), "T4 runs on the CPU (run_cpu.sh masks the GPUs)"
     run_root = Path(run_root)
-    cfg = load_config(overrides(arm, run_root, train, init_from, adapt, manifest_dir))
-    assert cfg.engine.deterministic and cfg.engine.mixed_precision == "no" and not cfg.engine.compile_targets
+    export_steps = () if compile_encoder else EXPORT_STEPS
+    cfg = load_config(overrides(arm, run_root, train, init_from, adapt, manifest_dir, steps=n_steps,
+                                export_steps=export_steps, compile_encoder=compile_encoder))  # fmt: skip
+    assert cfg.engine.deterministic and cfg.engine.mixed_precision == "no"
+    assert list(cfg.engine.compile_targets) == (["encoder"] if compile_encoder else [])
     engine = build_engine(cfg)
     rows = engine.dataset.filepaths_and_text
     assert len({r["id"] for r in rows}) == len(rows)
@@ -188,7 +202,7 @@ def trajectory(arm: str, run_root: Path, *, train: str | None = VAL_SPLIT, init_
     run_dir = Path(cfg.engine.run_dir)
     metrics = [json.loads(line) for line in (run_dir / "metrics.jsonl").read_text().splitlines()]
     train_rows = [m for m in metrics if "loss" in m]
-    assert [m["step"] for m in train_rows] == list(range(1, STEPS + 1)) and len(steps) == STEPS
+    assert [m["step"] for m in train_rows] == list(range(1, n_steps + 1)) and len(steps) == n_steps
     for rec, row in zip(steps, train_rows):
         rec["row"] = hexed(row)
     val = {str(m["step"]): hexed(m) for m in metrics if any(k.startswith("val/") for k in m)}
@@ -199,8 +213,13 @@ def trajectory(arm: str, run_root: Path, *, train: str | None = VAL_SPLIT, init_
         assert payload["step"] == e["step"]
         exports.append({"step": e["step"], "model": fingerprint(payload["model"]),
                         "export": export_digest(payload, str(run_root.parent))})  # fmt: skip
-    assert [e["step"] for e in exports] == [*EXPORT_STEPS, STEPS]
-    return {"init": init, "steps": steps, "val": val, "exports": exports}
+    assert [e["step"] for e in exports] == [*export_steps, n_steps]
+    out = {"init": init, "steps": steps, "val": val, "exports": exports}
+    if compile_encoder:
+        from torch._dynamo.utils import counters
+
+        out["dynamo"] = {k: int(counters["stats"][k]) for k in ("calls_captured", "unique_graphs")}
+    return out
 
 
 if __name__ == "__main__":
@@ -212,8 +231,11 @@ if __name__ == "__main__":
     p.add_argument("--init-from", type=Path)
     p.add_argument("--adapt")
     p.add_argument("--manifest-dir", type=Path)
+    p.add_argument("--compile-encoder", action="store_true", help="inductor on the encoder (not compile=eager)")
+    p.add_argument("--steps", type=int, default=STEPS)
     a = p.parse_args()
     train = None if a.adapt else a.train  # an adaptation trains on its own set (configs/adapt)
-    rec = trajectory(a.arm, a.run_root, train=train, init_from=a.init_from, adapt=a.adapt, manifest_dir=a.manifest_dir)
+    rec = trajectory(a.arm, a.run_root, train=train, init_from=a.init_from, adapt=a.adapt, manifest_dir=a.manifest_dir,
+                     n_steps=a.steps, compile_encoder=a.compile_encoder)  # fmt: skip
     a.out.write_text(json.dumps(rec, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     print(f"[a6_trajectory] {a.arm}{'/' + a.adapt if a.adapt else ''}: {len(rec['steps'])} steps")
